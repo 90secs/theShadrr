@@ -57,6 +57,10 @@ function Workspace({ document }: { document: EditorDocument }) {
         <a className="wordmark" href="/">theShadrr<span>®</span></a>
         <span className="project-name">未命名实验 <span>/ 001</span></span>
         <span className="local-badge"><i />本地工作台</span>
+        <div className="history-controls" role="group" aria-label="编辑历史">
+          <button disabled={!state.canUndo || busy} onClick={() => document.undo()}>↶ 撤销</button>
+          <button disabled={!state.canRedo || busy} onClick={() => document.redo()}>↷ 重做</button>
+        </div>
         <button disabled>导出图像 ↗</button>
       </header>
       <main className="editor" aria-label="图像效果工作台">

@@ -1,6 +1,99 @@
 import { describe, expect, it } from 'vitest'
 import { createEditorDocument } from './editor-document'
 
+it('undoes and redoes an added layer with its stable identity and selection', () => {
+  const document = createEditorDocument()
+  expect(document.getSnapshot()).toMatchObject({ canUndo: false, canRedo: false })
+  const id = document.addEffect('noise')
+  document.undo()
+  expect(document.getSnapshot()).toMatchObject({ layers: [], selectedLayerId: null, canUndo: false, canRedo: true })
+  document.redo()
+  expect(document.getSnapshot()).toMatchObject({ layers: [{ id }], selectedLayerId: id, canUndo: true, canRedo: false })
+})
+
+it('round trips edits, selection, order, removal, and reset through document history', () => {
+  const document = createEditorDocument()
+  const first = document.addEffect('noise')
+  const second = document.addEffect('mesh-gradient')
+  const edits = [
+    () => document.selectLayer(first),
+    () => document.moveLayer(second, 0),
+    () => document.setLayerVisible(first, false),
+    () => document.updateParameters(first, { intensity: 0.8, seed: 42 }),
+    () => document.setLayerOpacity(first, 0.4),
+    () => document.setLayerBlendMode(first, 'screen'),
+    () => document.resetLayerParameters(first),
+    () => document.removeLayer(first),
+    () => document.selectLayer(null),
+    () => document.updateParameters(second, { points: [{ color: '#000000', x: 0, y: 0 }, { color: '#ffffff', x: 1, y: 1 }] }),
+    () => document.resetLayerParameters(second),
+  ]
+  const visible = () => ({ layers: document.getSnapshot().layers, selectedLayerId: document.getSnapshot().selectedLayerId })
+  const states = [visible()]
+  for (const edit of edits) { edit(); states.push(visible()) }
+  for (let i = states.length - 2; i >= 0; i--) { document.undo(); expect(visible()).toEqual(states[i]) }
+  for (const state of states.slice(1)) { document.redo(); expect(visible()).toEqual(state) }
+})
+
+it('keeps the latest 50 undo states and safely stops at both history ends', () => {
+  const document = createEditorDocument()
+  document.undo()
+  document.redo()
+  const id = document.addEffect('noise')
+  for (let seed = 2; seed <= 61; seed++) document.updateParameters(id, { seed })
+  for (let i = 0; i < 50; i++) document.undo()
+  expect(document.getSnapshot().layers[0].parameters.seed).toBe(11)
+  expect(document.getSnapshot().canUndo).toBe(false)
+  const oldest = document.getSnapshot()
+  document.undo()
+  expect(document.getSnapshot()).toBe(oldest)
+  for (let i = 0; i < 50; i++) document.redo()
+  expect(document.getSnapshot().layers[0].parameters.seed).toBe(61)
+  expect(document.getSnapshot().canRedo).toBe(false)
+  const latest = document.getSnapshot()
+  document.redo()
+  expect(document.getSnapshot()).toBe(latest)
+})
+
+it('preserves redo after no-op or invalid edits and discards it after a new edit', () => {
+  const document = createEditorDocument()
+  const id = document.addEffect('noise')
+  document.updateParameters(id, { intensity: 0.8 })
+  document.undo()
+  const before = document.getSnapshot()
+  document.selectLayer(id)
+  document.moveLayer(id, 0)
+  document.setLayerVisible(id, true)
+  document.setLayerOpacity(id, 1)
+  document.setLayerBlendMode(id, 'normal')
+  document.updateParameters(id, { intensity: 0.3 })
+  document.resetLayerParameters(id)
+  expect(() => document.updateParameters(id, { intensity: 2 })).toThrow()
+  expect(document.getSnapshot()).toBe(before)
+  document.setLayerOpacity(id, 0.5)
+  expect(document.getSnapshot().canRedo).toBe(false)
+  document.redo()
+  expect(document.getSnapshot().layers[0]).toMatchObject({ opacity: 0.5, parameters: { intensity: 0.3 } })
+  document.undo()
+  document.undo()
+  expect(document.getSnapshot()).toMatchObject({ layers: [], canUndo: false })
+})
+
+it('restores image metadata and canvas view together with effect edits', () => {
+  const document = createEditorDocument()
+  document.importImage({ name: 'first.png', format: 'png', width: 100, height: 80 })
+  const id = document.addEffect('noise')
+  document.setView({ zoom: 2, pan: { x: 20, y: -30 } })
+  document.importImage({ name: 'second.jpg', format: 'jpg', width: 240, height: 160 })
+  document.undo()
+  expect(document.getSnapshot()).toMatchObject({ image: { name: 'first.png' }, layers: [{ id }], view: { zoom: 2, pan: { x: 20, y: -30 } } })
+  document.undo()
+  expect(document.getSnapshot().view).toEqual({ zoom: 1, pan: { x: 0, y: 0 } })
+  document.redo()
+  document.redo()
+  expect(document.getSnapshot()).toMatchObject({ image: { name: 'second.jpg' }, view: { zoom: 1, pan: { x: 0, y: 0 } } })
+})
+
 it('validates blur radius atomically, including zero and the maximum radius', () => {
   const document = createEditorDocument()
   const id = document.addEffect('gaussian-blur')
@@ -279,6 +372,8 @@ describe('Editor Document', () => {
   it('opens an empty document ready for a first image', () => {
     const document = createEditorDocument()
     expect(document.getSnapshot()).toEqual({
+      canUndo: false,
+      canRedo: false,
       image: null,
       imagePixels: null,
       layers: [],

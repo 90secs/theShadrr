@@ -5,6 +5,7 @@
 .project-name { font-size: 12px; border-left: 1px solid #d8dcd2; padding-left: 26px; }
 .project-name span { color: #7c837b; margin-left: 12px; }
 .local-badge { margin-left: auto; font-size: 11px; display: flex; align-items: center; gap: 7px; }
+.history-controls { display: flex; gap: 6px; }
 i { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: #7b981e; }
 .editor { display: grid; grid-template-columns: 240px minmax(0, 1fr) 260px; flex: 1; min-height: 660px; }
 .panel { background: #ffffff8c; display: flex; flex-direction: column; }

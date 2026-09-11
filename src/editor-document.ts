@@ -39,6 +39,8 @@ export interface CanvasView {
 }
 
 export interface EditorDocumentState {
+  readonly canUndo: boolean
+  readonly canRedo: boolean
   readonly image: ImageMetadata | null
   /** Ephemeral local pixels; never persist with document settings. */
   readonly imagePixels: HTMLCanvasElement | null
@@ -51,6 +53,8 @@ export interface EditorDocumentState {
 /** The shared document boundary for UI, rendering, and behavioral tests. */
 export function createEditorDocument() {
   const store = createStore<EditorDocumentState>(() => ({
+    canUndo: false,
+    canRedo: false,
     image: null,
     imagePixels: null,
     layers: [],
@@ -59,6 +63,19 @@ export function createEditorDocument() {
     exportSettings: { format: 'png', quality: 0.92 },
   }))
 
+  const past: EditorDocumentState[] = []
+  const future: EditorDocumentState[] = []
+  const commit = (patch: Partial<EditorDocumentState> | ((state: EditorDocumentState) => Partial<EditorDocumentState>)) => {
+    const current = store.getState()
+    const next = { ...current, ...(typeof patch === 'function' ? patch(current) : patch) }
+    // Pixels are immutable local canvases; compare their identity, never serialize them.
+    if (current.imagePixels === next.imagePixels && JSON.stringify({ ...current, imagePixels: null }) === JSON.stringify({ ...next, imagePixels: null })) return
+    past.push(current)
+    if (past.length > 50) past.shift()
+    future.length = 0
+    store.setState({ ...next, canUndo: true, canRedo: false })
+  }
+
   const requireLayer = (id: string) => {
     const layer = store.getState().layers.find((candidate) => candidate.id === id)
     if (!layer) throw new Error('效果层不存在。')
@@ -66,22 +83,34 @@ export function createEditorDocument() {
   }
   const updateLayer = (id: string, patch: Partial<EffectLayer>) => {
     requireLayer(id)
-    store.setState((state) => ({ layers: state.layers.map((layer) => layer.id === id ? { ...layer, ...patch } : layer) }))
+    commit((state) => ({ layers: state.layers.map((layer) => layer.id === id ? { ...layer, ...patch } : layer) }))
   }
 
   return {
     getSnapshot: store.getState,
     subscribe: (listener: () => void) => store.subscribe(listener),
+    undo() {
+      const previous = past.pop()
+      if (!previous) return
+      future.push(store.getState())
+      store.setState({ ...previous, canUndo: past.length > 0, canRedo: true })
+    },
+    redo() {
+      const next = future.pop()
+      if (!next) return
+      past.push(store.getState())
+      store.setState({ ...next, canUndo: true, canRedo: future.length > 0 })
+    },
     addEffect(type: EffectType) {
       if (type !== 'noise' && type !== 'halftone' && type !== 'color-map' && type !== 'mesh-gradient' && type !== 'pixel-stretch' && type !== 'gaussian-blur') throw new Error('此效果尚未提供。')
       const id = crypto.randomUUID()
       const layer: EffectLayer = { id, type, parameters: defaultsFor(type), visible: true, opacity: 1, blendMode: 'normal' }
-      store.setState((state) => ({ layers: [...state.layers, layer], selectedLayerId: id }))
+      commit((state) => ({ layers: [...state.layers, layer], selectedLayerId: id }))
       return id
     },
     selectLayer(id: string | null) {
       if (id !== null) requireLayer(id)
-      store.setState({ selectedLayerId: id })
+      commit({ selectedLayerId: id })
     },
     moveLayer(id: string, index: number) {
       const layer = requireLayer(id)
@@ -89,7 +118,7 @@ export function createEditorDocument() {
       if (!Number.isInteger(index) || index < 0 || index >= current.length) throw new RangeError('无效的效果层位置。')
       const layers = current.filter((candidate) => candidate.id !== id)
       layers.splice(index, 0, layer)
-      store.setState({ layers })
+      commit({ layers })
     },
     setLayerVisible(id: string, visible: boolean) { updateLayer(id, { visible }) },
     updateParameters(id: string, parameters: Readonly<Record<string, ParameterValue>>) {
@@ -144,7 +173,7 @@ export function createEditorDocument() {
       const state = store.getState()
       const index = state.layers.findIndex((layer) => layer.id === id)
       const layers = state.layers.filter((layer) => layer.id !== id)
-      store.setState({ layers, selectedLayerId: state.selectedLayerId === id ? (layers[Math.min(index, layers.length - 1)]?.id ?? null) : state.selectedLayerId })
+      commit({ layers, selectedLayerId: state.selectedLayerId === id ? (layers[Math.min(index, layers.length - 1)]?.id ?? null) : state.selectedLayerId })
     },
     importImage(input: { name: string; format: string; width: number; height: number }, source?: CanvasImageSource) {
       if (input.format !== 'png' && input.format !== 'jpg' && input.format !== 'webp') {
@@ -165,14 +194,14 @@ export function createEditorDocument() {
         context.imageSmoothingQuality = 'high'
         context.drawImage(source, 0, 0, image.width, image.height)
       }
-      store.setState({ image, imagePixels, view: { zoom: 1, pan: { x: 0, y: 0 } } })
+      commit({ image, imagePixels, view: { zoom: 1, pan: { x: 0, y: 0 } } })
     },
     setView(view: CanvasView) {
       if (!Number.isFinite(view.zoom) || view.zoom <= 0 ||
         !Number.isFinite(view.pan.x) || !Number.isFinite(view.pan.y)) {
         throw new RangeError('Canvas view requires a positive finite zoom and finite coordinates.')
       }
-      store.setState({ view: { zoom: view.zoom, pan: { ...view.pan } } })
+      commit({ view: { zoom: view.zoom, pan: { ...view.pan } } })
     },
   }
 }

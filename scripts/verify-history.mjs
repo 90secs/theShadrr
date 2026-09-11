@@ -1,0 +1,110 @@
+// Run against local Vite. Optional argument: URL to Playwright's index.mjs.
+import assert from 'node:assert/strict'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+const { chromium } = await import(process.argv[2] || 'playwright')
+const browser = await chromium.launch({ channel: 'msedge', headless: true })
+try {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } })
+  const errors = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  await page.goto(process.env.PREVIEW_URL || 'http://127.0.0.1:5174')
+  const undo = page.getByRole('button', { name: '↶ 撤销', exact: true })
+  const redo = page.getByRole('button', { name: '↷ 重做', exact: true })
+  assert.equal(await undo.isDisabled(), true)
+  assert.equal(await redo.isDisabled(), true)
+  const fixture = await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 300; canvas.height = 150
+    const context = canvas.getContext('2d')
+    context.fillStyle = '#808080'; context.fillRect(0, 0, 250, 150)
+    context.fillStyle = '#ff0000'; context.fillRect(0, 0, 20, 20)
+    return canvas.toDataURL().split(',')[1]
+  })
+  await page.locator('input[type=file]').setInputFiles({ name: 'history.png', mimeType: 'image/png', buffer: Buffer.from(fixture, 'base64') })
+  await page.getByText('history.png · 300 × 150', { exact: true }).waitFor()
+  const settle = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  const pixels = async () => { await settle(); return page.locator('canvas.image-preview').evaluate((canvas) => canvas.toDataURL()) }
+  const add = async (name) => { await page.getByRole('button', { name: '＋ 添加效果', exact: true }).click(); await page.getByRole('button', { name, exact: true }).click() }
+  const original = await pixels()
+  await add('噪点 NOISE')
+  const noise = await pixels()
+  assert.notEqual(noise, original)
+  await undo.click()
+  assert.equal(await page.locator('.layer-row').count(), 0)
+  assert.equal(await pixels(), original)
+  await redo.click()
+  assert.equal(await pixels(), noise)
+  await page.getByRole('slider', { name: '强度', exact: true }).fill('0.8')
+  const adjusted = await pixels()
+  await page.getByRole('button', { name: '重置本层参数', exact: true }).click()
+  assert.equal(await pixels(), noise)
+  await undo.click()
+  assert.equal(await page.getByRole('slider', { name: '强度', exact: true }).inputValue(), '0.8')
+  assert.equal(await pixels(), adjusted)
+  await redo.click()
+  assert.equal(await pixels(), noise)
+  for (const edit of [
+    () => page.getByRole('slider', { name: '不透明度', exact: true }).fill('0.4'),
+    () => page.getByLabel('混合模式', { exact: true }).selectOption('difference'),
+    () => page.getByRole('button', { name: '隐藏噪点层 1', exact: true }).click(),
+  ]) {
+    const before = await pixels()
+    await edit()
+    const after = await pixels()
+    assert.notEqual(after, before)
+    await undo.click(); assert.equal(await pixels(), before)
+    await redo.click(); assert.equal(await pixels(), after)
+  }
+  await page.getByRole('button', { name: '显示噪点层 1', exact: true }).click()
+  await add('高斯模糊 GAUSSIAN BLUR')
+  await page.getByRole('slider', { name: '模糊半径', exact: true }).fill('24')
+  await page.locator('.layer-select').first().click()
+  assert.equal(await page.getByRole('slider', { name: '强度', exact: true }).count(), 1)
+  await undo.click()
+  assert.equal(await page.getByRole('slider', { name: '模糊半径', exact: true }).inputValue(), '24')
+  await redo.click()
+  assert.equal(await page.getByRole('slider', { name: '强度', exact: true }).count(), 1)
+  const ordered = await pixels()
+  await page.locator('.layer-row').nth(1).dragTo(page.locator('.layer-row').nth(0))
+  const reordered = await pixels()
+  assert.notEqual(reordered, ordered)
+  await undo.click(); assert.equal(await pixels(), ordered)
+  await redo.click(); assert.equal(await pixels(), reordered)
+  await page.getByRole('button', { name: '删除噪点层 2', exact: true }).click()
+  assert.equal(await page.locator('.layer-row').count(), 1)
+  await undo.click()
+  assert.equal(await page.locator('.layer-row').count(), 2)
+  assert.equal(await page.getByRole('slider', { name: '强度', exact: true }).count(), 1)
+  assert.equal(await pixels(), reordered)
+  await page.getByRole('slider', { name: '强度', exact: true }).fill('0.6')
+  assert.equal(await redo.isDisabled(), true)
+  await page.getByRole('button', { name: '放大预览', exact: true }).click()
+  await undo.click(); assert.equal(await page.locator('.view-controls span').innerText(), '100%')
+  await redo.click(); assert.equal(await page.locator('.view-controls span').innerText(), '125%')
+  const beforeReplacement = await pixels()
+  const replacement = await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 160; canvas.height = 100
+    const context = canvas.getContext('2d')
+    context.fillStyle = '#00ffff'; context.fillRect(0, 0, 160, 100)
+    return canvas.toDataURL().split(',')[1]
+  })
+  await page.locator('input[type=file]').setInputFiles({ name: 'replacement.png', mimeType: 'image/png', buffer: Buffer.from(replacement, 'base64') })
+  await page.getByText('replacement.png · 160 × 100', { exact: true }).waitFor()
+  const afterReplacement = await pixels()
+  assert.notEqual(afterReplacement, beforeReplacement)
+  await undo.click()
+  assert.equal(await pixels(), beforeReplacement)
+  await redo.click()
+  assert.equal(await pixels(), afterReplacement)
+  await undo.click()
+  await page.setViewportSize({ width: 1024, height: 800 })
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+  await settle()
+  const screenshot = join(tmpdir(), 'theshadrr-history.png')
+  await page.screenshot({ path: screenshot })
+  assert.equal(await page.getByRole('alert').count(), 0)
+  assert.deepEqual(errors, [])
+  console.log(`PASS: initial buttons, add, parameters, reset, opacity, blend, visibility, selection, drag ordering, deletion, new branch, view and image replacement undo/redo, canvas restoration, 1024px layout. Screenshot: ${screenshot}`)
+} finally { await browser.close() }
