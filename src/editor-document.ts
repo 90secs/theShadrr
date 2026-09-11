@@ -7,6 +7,7 @@ type ParameterValue = number | string | boolean | readonly { readonly [key: stri
 
 export const noiseDefaults = { intensity: 0.3, size: 1, colored: false, seed: 1 } as const
 export const halftoneDefaults = { size: 8, shape: 'circle', angle: 45, contrast: 1 } as const
+export const colorMapDefaults = { shadows: '#172554', midtones: '#a3e635', highlights: '#fff7ed', intensity: 1 } as const
 export const blendModes: readonly BlendMode[] = ['normal', 'multiply', 'screen', 'overlay', 'soft-light', 'hard-light', 'color-dodge', 'difference']
 
 export interface ImageMetadata {
@@ -66,10 +67,10 @@ export function createEditorDocument() {
   return {
     getSnapshot: store.getState,
     subscribe: (listener: () => void) => store.subscribe(listener),
-    addEffect(type: 'noise' | 'halftone') {
-      if (type !== 'noise' && type !== 'halftone') throw new Error('此效果尚未提供。')
+    addEffect(type: 'noise' | 'halftone' | 'color-map') {
+      if (type !== 'noise' && type !== 'halftone' && type !== 'color-map') throw new Error('此效果尚未提供。')
       const id = crypto.randomUUID()
-      const layer: EffectLayer = { id, type, parameters: { ...(type === 'noise' ? noiseDefaults : halftoneDefaults) }, visible: true, opacity: 1, blendMode: 'normal' }
+      const layer: EffectLayer = { id, type, parameters: { ...(type === 'color-map' ? colorMapDefaults : type === 'noise' ? noiseDefaults : halftoneDefaults) }, visible: true, opacity: 1, blendMode: 'normal' }
       store.setState((state) => ({ layers: [...state.layers, layer], selectedLayerId: id }))
       return id
     },
@@ -89,7 +90,10 @@ export function createEditorDocument() {
     updateParameters(id: string, parameters: Readonly<Record<string, ParameterValue>>) {
       const layer = requireLayer(id)
       for (const [key, value] of Object.entries(parameters)) {
-        const valid = layer.type === 'halftone' ? (
+        const valid = layer.type === 'color-map' ? (
+          key === 'intensity' ? typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
+            : ['shadows', 'midtones', 'highlights'].includes(key) && typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value)
+        ) : layer.type === 'halftone' ? (
           key === 'shape' ? value === 'circle' || value === 'square' || value === 'diamond'
             : typeof value === 'number' && Number.isFinite(value) && (
               key === 'size' ? Number.isInteger(value) && value >= 2 && value <= 64
@@ -100,13 +104,13 @@ export function createEditorDocument() {
             key === 'intensity' ? value >= 0 && value <= 1
               : key === 'size' ? Number.isInteger(value) && value >= 1 && value <= 32
                 : key === 'seed' && Number.isInteger(value) && value >= 0 && value <= 999999)
-        if (!valid) throw new RangeError(layer.type === 'halftone' ? '无效的半调参数。' : '无效的噪点参数。')
+        if (!valid) throw new RangeError(layer.type === 'color-map' ? '无效的色彩映射参数。' : layer.type === 'halftone' ? '无效的半调参数。' : '无效的噪点参数。')
       }
       updateLayer(id, { parameters: { ...layer.parameters, ...parameters } })
     },
     resetLayerParameters(id: string) {
       const layer = requireLayer(id)
-      updateLayer(id, { parameters: { ...(layer.type === 'halftone' ? halftoneDefaults : noiseDefaults) } })
+      updateLayer(id, { parameters: { ...(layer.type === 'color-map' ? colorMapDefaults : layer.type === 'halftone' ? halftoneDefaults : noiseDefaults) } })
     },
     setLayerOpacity(id: string, opacity: number) {
       if (!Number.isFinite(opacity) || opacity < 0 || opacity > 1) throw new RangeError('不透明度必须在 0 到 1 之间。')

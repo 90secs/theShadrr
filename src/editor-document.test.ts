@@ -2,6 +2,36 @@ import { describe, expect, it } from 'vitest'
 import { createEditorDocument } from './editor-document'
 
 describe('Editor Document', () => {
+  it('validates color mapping colors and intensity atomically at their boundaries', () => {
+    const document = createEditorDocument()
+    const id = document.addEffect('color-map')
+    const before = document.getSnapshot()
+    const invalidParameters: Record<string, number | string>[] = [{ shadows: '#fff' }, { midtones: 'red' }, { highlights: '#gg0000' }, { highlights: '#ffffffff' }, { shadows: 5 }, { intensity: -0.1 }, { intensity: 1.1 }, { intensity: NaN }, { intensity: Infinity }, { intensity: '0.5' }, { size: 2 }, { intensity: 0.5, seed: 1 }]
+    for (const parameters of invalidParameters) {
+      expect(() => document.updateParameters(id, parameters)).toThrow()
+      expect(document.getSnapshot()).toBe(before)
+    }
+    document.updateParameters(id, { shadows: '#000000', midtones: '#ABCDEF', highlights: '#ffffff', intensity: 0 })
+    expect(document.getSnapshot().layers[0].parameters).toEqual({ shadows: '#000000', midtones: '#ABCDEF', highlights: '#ffffff', intensity: 0 })
+    document.updateParameters(id, { intensity: 1 })
+    expect(document.getSnapshot().layers[0].parameters.intensity).toBe(1)
+  })
+  it('adds, adjusts and resets color mapping within the shared effect chain', () => {
+    const document = createEditorDocument()
+    const noise = document.addEffect('noise')
+    const id = document.addEffect('color-map')
+    expect(document.getSnapshot().selectedLayerId).toBe(id)
+    expect(document.getSnapshot().layers[1]).toEqual({ id, type: 'color-map', parameters: { shadows: '#172554', midtones: '#a3e635', highlights: '#fff7ed', intensity: 1 }, visible: true, opacity: 1, blendMode: 'normal' })
+    document.updateParameters(id, { shadows: '#000000', midtones: '#808080', highlights: '#ffffff', intensity: 0.4 })
+    document.moveLayer(id, 0)
+    document.setLayerVisible(id, false)
+    document.setLayerOpacity(id, 0.5)
+    document.setLayerBlendMode(id, 'screen')
+    expect(document.getSnapshot().layers[0]).toMatchObject({ id, parameters: { shadows: '#000000', midtones: '#808080', highlights: '#ffffff', intensity: 0.4 } })
+    document.resetLayerParameters(id)
+    expect(document.getSnapshot().layers[0]).toMatchObject({ parameters: { shadows: '#172554', midtones: '#a3e635', highlights: '#fff7ed', intensity: 1 }, visible: false, opacity: 0.5, blendMode: 'screen' })
+    expect(document.getSnapshot().layers[1]).toMatchObject({ id: noise, parameters: { intensity: 0.3, size: 1, colored: false, seed: 1 } })
+  })
   it('validates halftone boundaries atomically without accepting noise parameters', () => {
     const document = createEditorDocument()
     const id = document.addEffect('halftone')

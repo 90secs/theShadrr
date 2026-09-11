@@ -21,6 +21,9 @@ uniform int dotShape;
 uniform float angle;
 uniform float contrast;
 uniform float intensity;
+uniform vec3 shadows;
+uniform vec3 midtones;
+uniform vec3 highlights;
 uniform float grainSize;
 uniform bool colored;
 uniform uint seed;
@@ -56,6 +59,10 @@ void main() {
     float mono = randomValue(cell, 0u);
     vec3 grain = colored ? vec3(mono, randomValue(cell, 1u), randomValue(cell, 2u)) : vec3(mono);
     effected = clamp(base.rgb + (grain - 0.5) * intensity, 0.0, 1.0);
+  } else if (effect == 3) {
+    float luminance = clamp(dot(base.rgb, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+    vec3 mapped = luminance <= 0.5 ? mix(shadows, midtones, luminance * 2.0) : mix(midtones, highlights, (luminance - 0.5) * 2.0);
+    effected = mix(base.rgb, mapped, intensity);
   } else {
     float c = cos(angle), s = sin(angle);
     mat2 rotation = mat2(c, s, -s, c);
@@ -163,12 +170,18 @@ export function createEffectRenderer() {
       let pass = 0
       for (const layer of state.layers) {
         if (!layer.visible || layer.opacity === 0) continue
-        if (layer.type !== 'noise' && layer.type !== 'halftone') throw new Error('此效果尚未提供。')
+        if (layer.type !== 'noise' && layer.type !== 'halftone' && layer.type !== 'color-map') throw new Error('此效果尚未提供。')
         const target = pass++ % 2
         gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffers[target])
         gl.bindTexture(gl.TEXTURE_2D, current)
-        gl.uniform1i(uniform('effect'), layer.type === 'noise' ? 1 : 2)
-        if (layer.type === 'halftone') {
+        gl.uniform1i(uniform('effect'), layer.type === 'color-map' ? 3 : layer.type === 'noise' ? 1 : 2)
+        if (layer.type === 'color-map') {
+          for (const key of ['shadows', 'midtones', 'highlights']) {
+            const hex = String(layer.parameters[key])
+            gl.uniform3f(uniform(key), parseInt(hex.slice(1, 3), 16) / 255, parseInt(hex.slice(3, 5), 16) / 255, parseInt(hex.slice(5, 7), 16) / 255)
+          }
+          gl.uniform1f(uniform('intensity'), Number(layer.parameters.intensity))
+        } else if (layer.type === 'halftone') {
           gl.uniform1f(uniform('dotSize'), Number(layer.parameters.size))
           gl.uniform1i(uniform('dotShape'), layer.parameters.shape === 'square' ? 1 : layer.parameters.shape === 'diamond' ? 2 : 0)
           gl.uniform1f(uniform('angle'), Number(layer.parameters.angle) * Math.PI / 180)
