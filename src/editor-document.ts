@@ -103,13 +103,17 @@ export function createEditorDocument(storage?: EditorStorage) {
 
   const past: EditorDocumentState[] = []
   const future: EditorDocumentState[] = []
+  let gesture: 'idle' | 'pending' | 'recorded' = 'idle'
   const commit = (patch: Partial<EditorDocumentState> | ((state: EditorDocumentState) => Partial<EditorDocumentState>)) => {
     const current = store.getState()
     const next = { ...current, ...(typeof patch === 'function' ? patch(current) : patch) }
     // Pixels are immutable local canvases; compare their identity, never serialize them.
     if (current.imagePixels === next.imagePixels && JSON.stringify({ ...current, imagePixels: null }) === JSON.stringify({ ...next, imagePixels: null })) return
-    past.push(current)
-    if (past.length > 50) past.shift()
+    if (gesture !== 'recorded') {
+      past.push(current)
+      if (past.length > 50) past.shift()
+    }
+    if (gesture === 'pending') gesture = 'recorded'
     future.length = 0
     store.setState({ ...next, canUndo: true, canRedo: false })
   }
@@ -127,6 +131,8 @@ export function createEditorDocument(storage?: EditorStorage) {
   return {
     getSnapshot: store.getState,
     subscribe: (listener: () => void) => store.subscribe(listener),
+    beginGesture() { gesture = 'pending' },
+    endGesture() { gesture = 'idle' },
     setExportSettings(exportSettings: EditorDocumentState['exportSettings']) {
       if (!['png', 'jpg', 'webp'].includes(exportSettings.format)) throw new RangeError('请选择 PNG、JPG 或 WebP 格式。')
       if (!Number.isFinite(exportSettings.quality) || exportSettings.quality < 0 || exportSettings.quality > 1) throw new RangeError('导出质量必须在 0 到 1 之间。')
@@ -145,12 +151,14 @@ export function createEditorDocument(storage?: EditorStorage) {
       }
     },
     undo() {
+      gesture = 'idle'
       const previous = past.pop()
       if (!previous) return
       future.push(store.getState())
       store.setState({ ...previous, canUndo: past.length > 0, canRedo: true })
     },
     redo() {
+      gesture = 'idle'
       const next = future.pop()
       if (!next) return
       past.push(store.getState())

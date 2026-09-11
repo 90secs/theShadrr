@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createEditorDocument, type EditorDocument } from './editor-document'
 import { decodeLocalImage } from './local-image'
-import { CanvasPreview } from './CanvasPreview'
+import { CanvasPreview, type PreviewStatus } from './CanvasPreview'
 import { EffectChain, EffectParameters } from './EffectPanels'
 import { ExportControls } from './ExportControls'
 import './App.css'
@@ -22,6 +22,7 @@ function Workspace({ document }: { document: EditorDocument }) {
   const fileInput = useRef<HTMLInputElement>(null)
   const importSequence = useRef(0)
   const [busy, setBusy] = useState(false)
+  const [previewStatus, setPreviewStatus] = useState<PreviewStatus>('ready')
   const [error, setError] = useState('')
   useEffect(() => () => { importSequence.current += 1 }, [])
   const importFile = async (files: FileList | null) => {
@@ -68,9 +69,9 @@ function Workspace({ document }: { document: EditorDocument }) {
         <EffectChain document={document} />
         <section className="canvas-panel" aria-labelledby="canvas-title">
           <div className="canvas-toolbar"><h2 id="canvas-title">画布 <span>/ PREVIEW</span></h2><div className="view-controls"><button disabled={!state.image} onClick={() => zoom(1 / 1.25)} aria-label="缩小预览">−</button><span>{Math.round(state.view.zoom * 100)}%</span><button disabled={!state.image} onClick={() => zoom(1.25)} aria-label="放大预览">＋</button><button disabled={!state.image} onClick={() => document.setView({ zoom: 1, pan: { x: 0, y: 0 } })}>适应画布</button></div></div>
-          <div className="canvas-space" aria-busy={busy}>
+          <div className="canvas-space" aria-busy={busy || previewStatus === 'processing'}>
             <span className="coordinate top-left" aria-hidden="true">＋</span><span className="coordinate bottom-right" aria-hidden="true">＋</span>
-            {state.image ? <CanvasPreview document={document} /> : <div className="import-guide">
+            {state.image ? <CanvasPreview document={document} onStatusChange={setPreviewStatus} /> : <div className="import-guide">
               <div className="artwork" aria-hidden="true"><div /><div /><div /></div>
               <span className="eyebrow">YOUR NEXT EXPERIMENT</span>
               <h1>{state.needsImageReimport ? '编辑设置已恢复。' : '给图像一点新想法。'}</h1>
@@ -87,7 +88,7 @@ function Workspace({ document }: { document: EditorDocument }) {
         </section>
         <EffectParameters document={document} />
       </main>
-      <footer className="statusbar"><span><i /> 实验室就绪</span><span>LOCAL IMAGE LAB <b>v0.1</b></span></footer>
+      <footer className="statusbar"><span role="status"><i /> {busy ? '正在本地读取并处理图片…' : previewStatus === 'processing' ? '正在本地处理效果链…' : previewStatus === 'error' ? '预览处理失败，请查看提示' : '实验室就绪'}</span><span>LOCAL IMAGE LAB <b>v0.1</b></span></footer>
     </div>
   )
 }

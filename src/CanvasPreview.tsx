@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import type { EditorDocument, EditorDocumentState, MeshPoint } from './editor-document'
 import { createEffectRenderer } from './effect-renderer'
 
@@ -11,26 +12,32 @@ function imageRect(state: EditorDocumentState, width: number, height: number) {
 }
 const selectedMesh = (state: EditorDocumentState) => state.layers.find((layer) => layer.id === state.selectedLayerId && layer.type === 'mesh-gradient' && layer.visible)
 
-export function CanvasPreview({ document }: { document: EditorDocument }) {
+export type PreviewStatus = 'ready' | 'processing' | 'error'
+
+export function CanvasPreview({ document, onStatusChange }: { document: EditorDocument; onStatusChange: (status: PreviewStatus) => void }) {
   const [error, setError] = useState('')
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const drag = useRef<{ id: number; x: number; y: number; layerId?: string; point?: number } | null>(null)
+  const endDrag = () => { drag.current = null; document.endGesture() }
   useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas) return
     let renderer: ReturnType<typeof createEffectRenderer>
     try { renderer = createEffectRenderer() } catch (cause) {
-      const failed = requestAnimationFrame(() => setError(cause instanceof Error ? cause.message : '图像处理启动失败。'))
+      const failed = requestAnimationFrame(() => { setError(cause instanceof Error ? cause.message : '图像处理启动失败。'); onStatusChange('error') })
       return () => cancelAnimationFrame(failed)
     }
+    let renderedState: EditorDocumentState | null = null
+    let processing = false
     const draw = () => {
+      processing = false
       const state = document.getSnapshot()
       const { width, height } = canvas.getBoundingClientRect()
       const ratio = window.devicePixelRatio || 1
       canvas.width = Math.round(width * ratio)
       canvas.height = Math.round(height * ratio)
       const context = canvas.getContext('2d')
-      if (!context || !state.image || !state.imagePixels) return
+      if (!context || !state.image || !state.imagePixels) { onStatusChange('ready'); return }
       context.scale(ratio, ratio)
       const rect = imageRect(state, width, height)
       try {
@@ -47,22 +54,34 @@ export function CanvasPreview({ document }: { document: EditorDocument }) {
           context.fillStyle = '#ffffff'; context.fillText(String(index + 1), x, y)
         })
         setError('')
-      } catch (cause) { setError(cause instanceof Error ? cause.message : '图像处理失败。') }
+        renderedState = state
+        onStatusChange('ready')
+      } catch (cause) { setError(cause instanceof Error ? cause.message : '图像处理失败。'); onStatusChange('error') }
     }
     let frame = 0
     const schedule = () => {
       cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(draw)
+      frame = requestAnimationFrame(() => {
+        const state = document.getSnapshot()
+        if (!processing && state.imagePixels && (state.imagePixels !== renderedState?.imagePixels || state.layers !== renderedState?.layers)) {
+          // Paint the real pending state before blocking GPU work. A second frame
+          // leaves a paint opportunity; cached pan/zoom redraws need no busy state.
+          flushSync(() => onStatusChange('processing'))
+          processing = true
+          frame = requestAnimationFrame(draw)
+        } else draw()
+      })
     }
     const unsubscribe = document.subscribe(schedule)
     const observer = new ResizeObserver(schedule)
     observer.observe(canvas)
     schedule()
-    return () => { cancelAnimationFrame(frame); unsubscribe(); observer.disconnect(); renderer.dispose() }
-  }, [document])
+    return () => { cancelAnimationFrame(frame); unsubscribe(); observer.disconnect(); renderer.dispose(); document.endGesture(); onStatusChange('ready') }
+  }, [document, onStatusChange])
   return <><canvas ref={canvasRef} className="image-preview" aria-label="图片预览；拖动平移，使用上方按钮缩放"
     onPointerDown={(event) => {
-      if (event.button !== 0) return
+      if (event.button !== 0 || drag.current) return
+      document.beginGesture()
       drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY }
       const state = document.getSnapshot()
       const mesh = selectedMesh(state)
@@ -81,7 +100,7 @@ export function CanvasPreview({ document }: { document: EditorDocument }) {
       if (previous.layerId && previous.point !== undefined) {
         const state = document.getSnapshot()
         const mesh = selectedMesh(state)
-        if (!state.image || mesh?.id !== previous.layerId) { drag.current = null; return }
+        if (!state.image || mesh?.id !== previous.layerId) { endDrag(); return }
         const bounds = event.currentTarget.getBoundingClientRect()
         const rect = imageRect(state, bounds.width, bounds.height)
         const clamp = (value: number) => Math.max(0, Math.min(1, value))
@@ -92,8 +111,8 @@ export function CanvasPreview({ document }: { document: EditorDocument }) {
       document.setView({ ...view, pan: { x: view.pan.x + event.clientX - previous.x, y: view.pan.y + event.clientY - previous.y } })
       drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY }
     }}
-    onPointerUp={() => { drag.current = null }}
-    onPointerCancel={() => { drag.current = null }}
-    onLostPointerCapture={() => { drag.current = null }}
+    onPointerUp={(event) => { if (drag.current?.id === event.pointerId) endDrag() }}
+    onPointerCancel={(event) => { if (drag.current?.id === event.pointerId) endDrag() }}
+    onLostPointerCapture={(event) => { if (drag.current?.id === event.pointerId) endDrag() }}
   />{error && <p className="render-error" role="alert">{error}</p>}</>
 }
