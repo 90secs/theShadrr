@@ -1,8 +1,24 @@
 import { useState, useSyncExternalStore } from 'react'
-import { blendModes, type BlendMode, type EditorDocument } from './editor-document'
+import { blendModes, type BlendMode, type EditorDocument, type EffectLayer, type MeshPoint } from './editor-document'
 
 const blendLabels: Record<BlendMode, string> = { normal: '正常', multiply: '正片叠底', screen: '滤色', overlay: '叠加', 'soft-light': '柔光', 'hard-light': '强光', 'color-dodge': '颜色减淡', difference: '差值' }
-const effectLabel = (type: string) => type === 'color-map' ? '色彩映射' : type === 'halftone' ? '半调' : '噪点'
+const effectLabel = (type: string) => type === 'mesh-gradient' ? '网格渐变' : type === 'color-map' ? '色彩映射' : type === 'halftone' ? '半调' : '噪点'
+
+function MeshControls({ document, layer }: { document: EditorDocument; layer: EffectLayer }) {
+  const [selected, setSelected] = useState(0)
+  const points = layer.parameters.points as readonly MeshPoint[]
+  const index = Math.min(selected, points.length - 1)
+  const point = points[index]
+  const update = (patch: Partial<MeshPoint>) => document.updateParameters(layer.id, { points: points.map((value, i) => i === index ? { ...value, ...patch } : value) })
+  return <>
+    <p>拖动画布编号点调整位置。坐标以图片左上角为原点。</p>
+    <label>颜色点<select aria-label="颜色点" value={index} onChange={(event) => setSelected(Number(event.target.value))}>{points.map((_, i) => <option key={i} value={i}>颜色点 {i + 1}</option>)}</select></label>
+    <div className="mesh-actions"><button disabled={points.length === 5} onClick={() => { document.updateParameters(layer.id, { points: [...points, { color: '#ffffff', x: 0.5, y: 0.5 }] }); setSelected(points.length) }}>添加颜色点</button><button disabled={points.length === 2} onClick={() => { document.updateParameters(layer.id, { points: points.filter((_, i) => i !== index) }); setSelected(Math.max(0, index - 1)) }}>删除颜色点</button></div>
+    <label>点颜色 <span className="parameter-value">{point.color.toUpperCase()}</span><input aria-label="点颜色" type="color" value={point.color} onChange={(event) => update({ color: event.target.value })} /></label>
+    {(['x', 'y'] as const).map((axis) => <label key={axis}>{axis.toUpperCase()} 位置 <span className="parameter-value">{Math.round(point[axis] * 100)}%</span><input aria-label={`${axis.toUpperCase()} 位置`} type="range" min="0" max="1" step="0.01" value={point[axis]} onChange={(event) => update({ [axis]: Number(event.target.value) })} /></label>)}
+    <label>模糊度 <span className="parameter-value">{Math.round(Number(layer.parameters.blur) * 100)}%</span><input aria-label="模糊度" type="range" min="0" max="1" step="0.01" value={Number(layer.parameters.blur)} onChange={(event) => document.updateParameters(layer.id, { blur: Number(event.target.value) })} /></label>
+  </>
+}
 
 export function EffectChain({ document }: { document: EditorDocument }) {
   const state = useSyncExternalStore(document.subscribe, document.getSnapshot)
@@ -11,7 +27,7 @@ export function EffectChain({ document }: { document: EditorDocument }) {
   return <aside className="panel effects" aria-labelledby="effects-title">
     <div className="panel-heading"><h2 id="effects-title">效果链</h2><span>{String(state.layers.length).padStart(2, '0')}</span></div>
     <button className="add-effect" disabled={!state.image} aria-expanded={menuOpen} aria-controls="effect-menu" onClick={() => setMenuOpen(!menuOpen)}>＋ 添加效果</button>
-    {menuOpen && <div id="effect-menu" className="effect-menu"><button onClick={() => { document.addEffect('noise'); setMenuOpen(false) }}>噪点 <span>NOISE</span></button><button onClick={() => { document.addEffect('halftone'); setMenuOpen(false) }}>半调 <span>HALFTONE</span></button><button onClick={() => { document.addEffect('color-map'); setMenuOpen(false) }}>色彩映射 <span>COLOR MAP</span></button></div>}
+    {menuOpen && <div id="effect-menu" className="effect-menu">{(['noise', 'halftone', 'color-map', 'mesh-gradient'] as const).map((type) => <button key={type} onClick={() => { document.addEffect(type); setMenuOpen(false) }}>{effectLabel(type)} <span>{type.replace('-', ' ').toUpperCase()}</span></button>)}</div>}
     {state.layers.length ? <ol className="layer-list" aria-label="效果按从上到下顺序处理">
       {state.layers.map((layer, index) => <li key={layer.id} className={`layer-row ${state.selectedLayerId === layer.id ? 'selected' : ''} ${!layer.visible ? 'hidden-layer' : ''}`}
         draggable onDragStart={(event) => { setDragged(layer.id); event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', layer.id) }}
@@ -34,10 +50,10 @@ export function EffectParameters({ document }: { document: EditorDocument }) {
   const state = useSyncExternalStore(document.subscribe, document.getSnapshot)
   const layer = state.layers.find((candidate) => candidate.id === state.selectedLayerId)
   return <aside className="panel parameters" aria-labelledby="parameters-title">
-    <div className="panel-heading"><h2 id="parameters-title">参数</h2><span>{layer ? (layer.type === 'color-map' ? 'COLOR MAP' : layer.type === 'halftone' ? 'HALFTONE' : 'NOISE') : '↗'}</span></div>
+    <div className="panel-heading"><h2 id="parameters-title">参数</h2><span>{layer ? (layer.type === 'mesh-gradient' ? 'MESH GRADIENT' : layer.type === 'color-map' ? 'COLOR MAP' : layer.type === 'halftone' ? 'HALFTONE' : 'NOISE') : '↗'}</span></div>
     {layer ? <div className="parameter-controls" key={layer.id}>
       <h3>{effectLabel(layer.type)}</h3>
-      {layer.type === 'color-map' ? <>
+      {layer.type === 'mesh-gradient' ? <MeshControls document={document} layer={layer} /> : layer.type === 'color-map' ? <>
         <p>以阴影、中间调与高光重新定义配色。</p>
         {([['shadows', '阴影色'], ['midtones', '中间色'], ['highlights', '高光色']] as const).map(([key, label]) => <label key={key}>{label}<span className="parameter-value">{String(layer.parameters[key]).toUpperCase()}</span><input aria-label={label} type="color" value={String(layer.parameters[key])} onChange={(event) => document.updateParameters(layer.id, { [key]: event.target.value })} /></label>)}
         <label>映射强度 <span className="parameter-value">{Math.round(Number(layer.parameters.intensity) * 100)}%</span><input aria-label="映射强度" type="range" min="0" max="1" step="0.01" value={Number(layer.parameters.intensity)} onChange={(event) => document.updateParameters(layer.id, { intensity: Number(event.target.value) })} /></label>

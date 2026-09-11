@@ -1,4 +1,4 @@
-import { blendModes, type EditorDocumentState } from './editor-document'
+import { blendModes, type EditorDocumentState, type MeshPoint } from './editor-document'
 
 const vertexSource = `#version 300 es
 out vec2 uv;
@@ -29,6 +29,10 @@ uniform bool colored;
 uniform uint seed;
 uniform float opacity;
 uniform int blendMode;
+uniform int pointCount;
+uniform vec2 pointPositions[5];
+uniform vec3 pointColors[5];
+uniform float meshBlur;
 
 float randomValue(uvec2 cell, uint channel) {
   uint h = cell.x * 374761393u + cell.y * 668265263u + seed * 2246822519u + channel * 3266489917u;
@@ -59,6 +63,20 @@ void main() {
     float mono = randomValue(cell, 0u);
     vec3 grain = colored ? vec3(mono, randomValue(cell, 1u), randomValue(cell, 2u)) : vec3(mono);
     effected = clamp(base.rgb + (grain - 0.5) * intensity, 0.0, 1.0);
+  } else if (effect == 4) {
+    vec3 total = vec3(0.0);
+    float weights = 0.0;
+    // Top-left normalized document coordinates, with isotropic image-space distance.
+    vec2 position = vec2(uv.x, 1.0 - uv.y);
+    vec2 aspect = resolution / max(resolution.x, resolution.y);
+    for (int i = 0; i < 5; i++) {
+      if (i >= pointCount) break;
+      vec2 delta = (position - pointPositions[i]) * aspect;
+      float weight = pow(dot(delta, delta) + 0.002 + meshBlur * 0.15, -2.0);
+      total += pointColors[i] * weight;
+      weights += weight;
+    }
+    effected = total / weights;
   } else if (effect == 3) {
     float luminance = clamp(dot(base.rgb, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
     vec3 mapped = luminance <= 0.5 ? mix(shadows, midtones, luminance * 2.0) : mix(midtones, highlights, (luminance - 0.5) * 2.0);
@@ -170,12 +188,20 @@ export function createEffectRenderer() {
       let pass = 0
       for (const layer of state.layers) {
         if (!layer.visible || layer.opacity === 0) continue
-        if (layer.type !== 'noise' && layer.type !== 'halftone' && layer.type !== 'color-map') throw new Error('此效果尚未提供。')
+        if (layer.type !== 'noise' && layer.type !== 'halftone' && layer.type !== 'color-map' && layer.type !== 'mesh-gradient') throw new Error('此效果尚未提供。')
         const target = pass++ % 2
         gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffers[target])
         gl.bindTexture(gl.TEXTURE_2D, current)
-        gl.uniform1i(uniform('effect'), layer.type === 'color-map' ? 3 : layer.type === 'noise' ? 1 : 2)
-        if (layer.type === 'color-map') {
+        gl.uniform1i(uniform('effect'), layer.type === 'mesh-gradient' ? 4 : layer.type === 'color-map' ? 3 : layer.type === 'noise' ? 1 : 2)
+        if (layer.type === 'mesh-gradient') {
+          const points = layer.parameters.points as readonly MeshPoint[]
+          gl.uniform1i(uniform('pointCount'), points.length)
+          gl.uniform1f(uniform('meshBlur'), Number(layer.parameters.blur))
+          points.forEach((point, index) => {
+            gl.uniform2f(uniform(`pointPositions[${index}]`), point.x, point.y)
+            gl.uniform3f(uniform(`pointColors[${index}]`), parseInt(point.color.slice(1, 3), 16) / 255, parseInt(point.color.slice(3, 5), 16) / 255, parseInt(point.color.slice(5, 7), 16) / 255)
+          })
+        } else if (layer.type === 'color-map') {
           for (const key of ['shadows', 'midtones', 'highlights']) {
             const hex = String(layer.parameters[key])
             gl.uniform3f(uniform(key), parseInt(hex.slice(1, 3), 16) / 255, parseInt(hex.slice(3, 5), 16) / 255, parseInt(hex.slice(5, 7), 16) / 255)

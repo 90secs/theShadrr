@@ -2,6 +2,32 @@ import { describe, expect, it } from 'vitest'
 import { createEditorDocument } from './editor-document'
 
 describe('Editor Document', () => {
+  it('manages mesh points with atomic bounds, independent copies and shared composition', () => {
+    const document = createEditorDocument()
+    const noise = document.addEffect('noise')
+    const id = document.addEffect('mesh-gradient')
+    const defaults = document.getSnapshot().layers[1].parameters
+    const point = { color: '#ff0000', x: 0, y: 1 }
+    for (const points of [[], [point], Array(2), Array(6).fill(point), [{ ...point, x: NaN }, point], [{ ...point, x: -0.1 }, point], [{ ...point, y: 2 }, point], [{ ...point, color: 'red' }, point]]) {
+      const before = document.getSnapshot()
+      expect(() => document.updateParameters(id, { points })).toThrow()
+      expect(document.getSnapshot()).toBe(before)
+    }
+    for (const blur of [-1, 1.1, NaN, Infinity]) expect(() => document.updateParameters(id, { blur })).toThrow()
+    const points = Array.from({ length: 5 }, () => ({ ...point }))
+    expect(defaults).toEqual({ points: [{ color: '#172554', x: 0.2, y: 0.25 }, { color: '#a3e635', x: 0.8, y: 0.3 }, { color: '#f5a9cb', x: 0.5, y: 0.8 }], blur: 0.5 })
+    document.updateParameters(id, { points, blur: 0 })
+    points[0].x = 0.8
+    expect(document.getSnapshot().layers[1].parameters.points).toEqual(Array(5).fill(point))
+    document.updateParameters(id, { points: [point, { color: '#ABCDEF', x: 1, y: 0 }], blur: 1 })
+    document.moveLayer(id, 0)
+    document.setLayerVisible(id, false)
+    document.setLayerOpacity(id, 0.4)
+    document.setLayerBlendMode(id, 'screen')
+    document.resetLayerParameters(id)
+    expect(document.getSnapshot().layers[0]).toMatchObject({ id, parameters: defaults, visible: false, opacity: 0.4, blendMode: 'screen' })
+    expect(document.getSnapshot().layers[1].id).toBe(noise)
+  })
   it('validates color mapping colors and intensity atomically at their boundaries', () => {
     const document = createEditorDocument()
     const id = document.addEffect('color-map')

@@ -81,3 +81,6 @@ button:focus-visible { outline: 2px solid #183b77; outline-offset: 3px; }
 .checkbox-control input { accent-color: #779331; }
 .composition-controls { border-top: 1px solid #d5dcce; margin-top: 24px; padding-top: 25px; }
 .render-error { position: relative; max-width: 85%; padding: 18px; background: #f9e6de; color: #8c302b; font-size: 12px; line-height: 1.7; }
+.mesh-actions { display: flex; gap: 6px; margin-bottom: 22px; }
+.mesh-actions button { padding: 8px 6px; font-size: 11px; }
+.parameters .parameter-controls { max-height: calc(100svh - 240px); overflow-y: auto; }
