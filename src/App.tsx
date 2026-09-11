@@ -1,122 +1,78 @@
-import { useState } from 'react'
-import heroImg from './assets/hero.png'
-import reactLogo from './assets/react.svg'
-import viteLogo from './assets/vite.svg'
+import { useEffect, useState, useSyncExternalStore } from 'react'
+import { createEditorDocument, type EditorDocument } from './editor-document'
 import './App.css'
 
-function App() {
-  const [count, setCount] = useState(0)
+function supportsWebGL2() {
+  try {
+    const context = document.createElement('canvas').getContext('webgl2')
+    if (!context) return false
+    context.getExtension('WEBGL_lose_context')?.loseContext()
+    return true
+  } catch {
+    return false
+  }
+}
 
+function Workspace({ document }: { document: EditorDocument }) {
+  const state = useSyncExternalStore(document.subscribe, document.getSnapshot)
   return (
-    <>
-      <section id="center">
-        <div className="hero">
-          <img src={heroImg} className="base" width="170" height="179" alt="" />
-          <img src={reactLogo} className="framework" alt="React logo" />
-          <img src={viteLogo} className="vite" alt="Vite logo" />
-        </div>
-        <div>
-          <h1>Get started</h1>
-          <p>
-            Edit <code>src/App.tsx</code> and save to test <code>HMR</code>
-          </p>
-        </div>
-        <button
-          type="button"
-          className="counter"
-          onClick={() => setCount((count) => count + 1)}
-        >
-          Count is {count}
-        </button>
-      </section>
-
-      <div className="ticks"></div>
-
-      <section id="next-steps">
-        <div id="docs">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#documentation-icon"></use>
-          </svg>
-          <h2>Documentation</h2>
-          <p>Your questions, answered</p>
-          <ul>
-            <li>
-              <a href="https://vite.dev/" target="_blank">
-                <img className="logo" src={viteLogo} alt="" />
-                Explore Vite
-              </a>
-            </li>
-            <li>
-              <a href="https://react.dev/" target="_blank">
-                <img className="button-icon" src={reactLogo} alt="" />
-                Learn more
-              </a>
-            </li>
-          </ul>
-        </div>
-        <div id="social">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#social-icon"></use>
-          </svg>
-          <h2>Connect with us</h2>
-          <p>Join the Vite community</p>
-          <ul>
-            <li>
-              <a href="https://github.com/vitejs/vite" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#github-icon"></use>
-                </svg>
-                GitHub
-              </a>
-            </li>
-            <li>
-              <a href="https://chat.vite.dev/" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#discord-icon"></use>
-                </svg>
-                Discord
-              </a>
-            </li>
-            <li>
-              <a href="https://x.com/vite_js" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#x-icon"></use>
-                </svg>
-                X.com
-              </a>
-            </li>
-            <li>
-              <a href="https://bsky.app/profile/vite.dev" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#bluesky-icon"></use>
-                </svg>
-                Bluesky
-              </a>
-            </li>
-          </ul>
-        </div>
-      </section>
-
-      <div className="ticks"></div>
-      <section id="spacer"></section>
-    </>
+    <div className="workspace">
+      <header className="topbar">
+        <a className="wordmark" href="/">theShadrr<span>®</span></a>
+        <span className="project-name">未命名实验 <span>/ 001</span></span>
+        <span className="local-badge"><i />本地工作台</span>
+        <button disabled>导出图像 ↗</button>
+      </header>
+      <main className="editor" aria-label="图像效果工作台">
+        <aside className="panel effects" aria-labelledby="effects-title">
+          <div className="panel-heading"><h2 id="effects-title">效果链</h2><span>{String(state.layers.length).padStart(2, '0')}</span></div>
+          <button className="add-effect" disabled>＋ 添加效果</button>
+          <div className="panel-empty"><span className="layer-symbol" aria-hidden="true">▱</span><h3>从一张图片开始</h3><p>导入图片后，在这里叠加效果，<br />探索属于你的视觉语言。</p></div>
+          <div className="panel-foot">按顺序叠加 · 自由实验</div>
+        </aside>
+        <section className="canvas-panel" aria-labelledby="canvas-title">
+          <div className="canvas-toolbar"><h2 id="canvas-title">画布 <span>/ PREVIEW</span></h2><span>{Math.round(state.view.zoom * 100)}%</span></div>
+          <div className="canvas-space">
+            <span className="coordinate top-left" aria-hidden="true">＋</span><span className="coordinate bottom-right" aria-hidden="true">＋</span>
+            <div className="import-guide">
+              <div className="artwork" aria-hidden="true"><div /><div /><div /></div>
+              <span className="eyebrow">YOUR NEXT EXPERIMENT</span>
+              <h1>给图像一点新想法。</h1>
+              <p>从本机导入一张图片，开启视觉实验。</p>
+              <button className="import-button" disabled aria-describedby="import-status">＋ 导入图片</button>
+              <span className="formats">PNG · JPG · WebP</span>
+              <p className="availability" id="import-status">图片导入即将开放</p>
+            </div>
+          </div>
+          <div className="canvas-footer"><span>尚未导入图片</span><span>原图与处理均留在本机</span></div>
+        </section>
+        <aside className="panel parameters" aria-labelledby="parameters-title">
+          <div className="panel-heading"><h2 id="parameters-title">参数</h2><span>↗</span></div>
+          <div className="panel-empty"><span className="parameter-symbol" aria-hidden="true">☷</span><h3>每一层，都有可能</h3><p>添加并选择一个效果层，<br />在这里调节它的参数。</p></div>
+          <div className="panel-foot">选择效果 · 调整参数</div>
+        </aside>
+      </main>
+      <footer className="statusbar"><span><i /> 实验室就绪</span><span>LOCAL IMAGE LAB <b>v0.1</b></span></footer>
+    </div>
   )
+}
+
+function App() {
+  const [editorDocument] = useState(createEditorDocument)
+  const [webglAvailable] = useState(supportsWebGL2)
+  const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 1023px)').matches)
+  useEffect(() => {
+    const media = window.matchMedia('(max-width: 1023px)')
+    const update = () => setNarrow(media.matches)
+    media.addEventListener('change', update)
+    update()
+    return () => media.removeEventListener('change', update)
+  }, [])
+
+  if (narrow || !webglAvailable) {
+    return <main className="compatibility"><span className="wordmark">theShadrr<span>®</span></span><div className="compatibility-card"><span className="eyebrow">LOCAL IMAGE LAB</span><h1>{narrow ? '请在桌面设备打开' : '浏览器不支持 WebGL 2'}</h1><p>{narrow ? '工作台需要至少 1024px 的窗口宽度。请使用桌面浏览器，或将窗口放大后继续。' : 'theShadrr 需要 WebGL 2 来处理图片。请使用支持 WebGL 2 的桌面浏览器，并检查硬件加速设置。'}</p></div></main>
+  }
+  return <Workspace document={editorDocument} />
 }
 
 export default App
