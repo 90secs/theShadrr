@@ -39,6 +39,7 @@ export interface CanvasView {
 }
 
 export interface EditorDocumentState {
+  readonly needsImageReimport: boolean
   readonly canUndo: boolean
   readonly canRedo: boolean
   readonly image: ImageMetadata | null
@@ -50,9 +51,13 @@ export interface EditorDocumentState {
   readonly exportSettings: { readonly format: ImageFormat; readonly quality: number }
 }
 
+export const editorStorageKey = 'theShadrr.editor.v1'
+type EditorStorage = Pick<Storage, 'getItem' | 'setItem'>
+
 /** The shared document boundary for UI, rendering, and behavioral tests. */
-export function createEditorDocument() {
+export function createEditorDocument(storage?: EditorStorage) {
   const store = createStore<EditorDocumentState>(() => ({
+    needsImageReimport: false,
     canUndo: false,
     canRedo: false,
     image: null,
@@ -62,6 +67,39 @@ export function createEditorDocument() {
     view: { zoom: 1, pan: { x: 0, y: 0 } },
     exportSettings: { format: 'png', quality: 0.92 },
   }))
+
+  if (storage) {
+    try {
+      const saved = storage.getItem(editorStorageKey)
+      if (saved) {
+        const data = JSON.parse(saved) as Pick<EditorDocumentState, 'layers' | 'selectedLayerId' | 'view' | 'needsImageReimport'> & { version: number }
+        if (data.version !== 1 || !Array.isArray(data.layers) || typeof data.needsImageReimport !== 'boolean') throw new Error('Invalid saved document')
+        const ids = new Set<string>()
+        const layers = data.layers.map((layer): EffectLayer => {
+          if (typeof layer.id !== 'string' || !layer.id || ids.has(layer.id) || typeof layer.visible !== 'boolean') throw new Error('Invalid saved layer')
+          ids.add(layer.id)
+          // Reuse the document's public validation rules for every effect.
+          const validator = createEditorDocument()
+          const id = validator.addEffect(layer.type)
+          const expected = Object.keys(defaultsFor(layer.type))
+          if (!layer.parameters || Object.keys(layer.parameters).length !== expected.length || !expected.every((key) => Object.hasOwn(layer.parameters, key))) throw new Error('Invalid saved parameters')
+          validator.updateParameters(id, layer.parameters)
+          validator.setLayerOpacity(id, layer.opacity)
+          validator.setLayerBlendMode(id, layer.blendMode)
+          return { ...validator.getSnapshot().layers[0], id: layer.id, visible: layer.visible }
+        })
+        if (data.selectedLayerId !== null && !ids.has(data.selectedLayerId)) throw new Error('Invalid saved selection')
+        const validator = createEditorDocument()
+        validator.setView(data.view)
+        store.setState({ layers, selectedLayerId: data.selectedLayerId, view: validator.getSnapshot().view, needsImageReimport: data.needsImageReimport })
+      }
+    } catch { /* Local storage may be unavailable; editing still works. */ }
+    store.subscribe((state) => {
+      try {
+        storage.setItem(editorStorageKey, JSON.stringify({ version: 1, layers: state.layers, selectedLayerId: state.selectedLayerId, view: state.view, needsImageReimport: state.image !== null || state.needsImageReimport }))
+      } catch { /* Quota or privacy settings must not interrupt editing. */ }
+    })
+  }
 
   const past: EditorDocumentState[] = []
   const future: EditorDocumentState[] = []
@@ -194,7 +232,7 @@ export function createEditorDocument() {
         context.imageSmoothingQuality = 'high'
         context.drawImage(source, 0, 0, image.width, image.height)
       }
-      commit({ image, imagePixels, view: { zoom: 1, pan: { x: 0, y: 0 } } })
+      commit({ image, imagePixels, needsImageReimport: false, view: { zoom: 1, pan: { x: 0, y: 0 } } })
     },
     setView(view: CanvasView) {
       if (!Number.isFinite(view.zoom) || view.zoom <= 0 ||

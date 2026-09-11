@@ -72,8 +72,8 @@ function Workspace({ document }: { document: EditorDocument }) {
             {state.image ? <CanvasPreview document={document} /> : <div className="import-guide">
               <div className="artwork" aria-hidden="true"><div /><div /><div /></div>
               <span className="eyebrow">YOUR NEXT EXPERIMENT</span>
-              <h1>给图像一点新想法。</h1>
-              <p>从本机导入一张图片，开启视觉实验。</p>
+              <h1>{state.needsImageReimport ? '编辑设置已恢复。' : '给图像一点新想法。'}</h1>
+              <p>{state.needsImageReimport ? '原始图片未保存，请重新导入图片以继续编辑。' : '从本机导入一张图片，开启视觉实验。'}</p>
               <button className="import-button" disabled={busy} onClick={() => fileInput.current?.click()}>＋ 导入图片</button>
               <span className="formats">PNG · JPG · WebP</span>
               <p className="availability">也可以将图片拖入工作台</p>
@@ -92,7 +92,10 @@ function Workspace({ document }: { document: EditorDocument }) {
 }
 
 function App() {
-  const [editorDocument] = useState(createEditorDocument)
+  const [editorDocument] = useState(() => {
+    try { return createEditorDocument(window.localStorage) }
+    catch { return createEditorDocument() }
+  })
   const [webglAvailable] = useState(supportsWebGL2)
   const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 1023px)').matches)
   useEffect(() => {

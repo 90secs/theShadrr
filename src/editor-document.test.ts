@@ -1,5 +1,80 @@
 import { describe, expect, it } from 'vitest'
-import { createEditorDocument } from './editor-document'
+import { createEditorDocument, editorStorageKey } from './editor-document'
+
+function memoryStorage() {
+  const values = new Map<string, string>()
+  return { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value) } }
+}
+
+it('persists undo and redo results and every supported effect without retaining image metadata', () => {
+  const storage = memoryStorage()
+  const document = createEditorDocument(storage)
+  document.importImage({ name: 'secret-file.png', format: 'png', width: 100, height: 50 })
+  for (const type of ['noise', 'halftone', 'color-map', 'mesh-gradient', 'pixel-stretch', 'gaussian-blur'] as const) document.addEffect(type)
+  document.undo()
+  expect(createEditorDocument(storage).getSnapshot().layers).toHaveLength(5)
+  document.redo()
+  expect(createEditorDocument(storage).getSnapshot().layers).toEqual(document.getSnapshot().layers)
+  expect(storage.getItem(editorStorageKey)).not.toMatch(/secret-file|imagePixels|originalWidth|data:|blob:/)
+  const restored = createEditorDocument(storage)
+  restored.selectLayer(null)
+  expect(createEditorDocument(storage).getSnapshot().needsImageReimport).toBe(true)
+})
+
+it('keeps editing usable when browser storage is blocked or full', () => {
+  const document = createEditorDocument({ getItem() { throw new Error('blocked') }, setItem() { throw new Error('full') } })
+  const id = document.addEffect('noise')
+  document.updateParameters(id, { intensity: 0.9 })
+  document.undo()
+  expect(document.getSnapshot().layers[0].parameters.intensity).toBe(0.3)
+  document.redo()
+  expect(document.getSnapshot().layers[0].parameters.intensity).toBe(0.9)
+})
+
+it('ignores corrupt, obsolete and invalid saved documents and allows fresh editing', () => {
+  const storage = memoryStorage()
+  const document = createEditorDocument(storage)
+  document.addEffect('noise')
+  const valid = JSON.parse(storage.getItem(editorStorageKey)!)
+  const invalid = [null, {}, { ...valid, version: 0 }, { ...valid, layers: null },
+    { ...valid, layers: [{ ...valid.layers[0], type: 'unknown' }] },
+    { ...valid, layers: [{ ...valid.layers[0], parameters: { intensity: 5 } }] },
+    { ...valid, layers: [{ ...valid.layers[0], visible: 'false' }] },
+    { ...valid, layers: [{ ...valid.layers[0], opacity: 2 }] },
+    { ...valid, layers: [{ ...valid.layers[0], blendMode: 'unknown' }] },
+    { ...valid, layers: [valid.layers[0], valid.layers[0]] },
+    { ...valid, selectedLayerId: 'missing' }, { ...valid, view: { zoom: -1, pan: { x: 0, y: 0 } } }]
+  for (const raw of ['{broken', ...invalid.map((data) => JSON.stringify(data))]) {
+    storage.setItem(editorStorageKey, raw)
+    const restored = createEditorDocument(storage)
+    expect(restored.getSnapshot().layers).toEqual([])
+    expect(() => restored.addEffect('noise')).not.toThrow()
+    expect(createEditorDocument(storage).getSnapshot().layers).toHaveLength(1)
+  }
+})
+
+it('recovers the latest ordered effects and settings without the original image or history', () => {
+  const storage = memoryStorage()
+  const document = createEditorDocument(storage)
+  document.importImage({ name: 'private.png', format: 'png', width: 100, height: 100 })
+  const noise = document.addEffect('noise')
+  const mesh = document.addEffect('mesh-gradient')
+  document.updateParameters(noise, { intensity: 0.7, colored: true, seed: 42 })
+  document.setLayerVisible(noise, false)
+  document.setLayerOpacity(noise, 0.4)
+  document.setLayerBlendMode(noise, 'screen')
+  document.moveLayer(mesh, 0)
+  document.selectLayer(noise)
+  document.setView({ zoom: 2, pan: { x: 15, y: -20 } })
+  const restored = createEditorDocument(storage)
+  expect(restored.getSnapshot()).toMatchObject({
+    layers: document.getSnapshot().layers, selectedLayerId: noise, view: document.getSnapshot().view,
+    image: null, imagePixels: null, needsImageReimport: true, canUndo: false, canRedo: false,
+  })
+  restored.importImage({ name: 'again.png', format: 'png', width: 200, height: 100 })
+  expect(restored.getSnapshot().layers).toEqual(document.getSnapshot().layers)
+  expect(restored.getSnapshot().needsImageReimport).toBe(false)
+})
 
 it('undoes and redoes an added layer with its stable identity and selection', () => {
   const document = createEditorDocument()
@@ -372,6 +447,7 @@ describe('Editor Document', () => {
   it('opens an empty document ready for a first image', () => {
     const document = createEditorDocument()
     expect(document.getSnapshot()).toEqual({
+      needsImageReimport: false,
       canUndo: false,
       canRedo: false,
       image: null,
