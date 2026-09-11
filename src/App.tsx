@@ -1,5 +1,7 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createEditorDocument, type EditorDocument } from './editor-document'
+import { decodeLocalImage } from './local-image'
+import { CanvasPreview } from './CanvasPreview'
 import './App.css'
 
 function supportsWebGL2() {
@@ -15,8 +17,41 @@ function supportsWebGL2() {
 
 function Workspace({ document }: { document: EditorDocument }) {
   const state = useSyncExternalStore(document.subscribe, document.getSnapshot)
+  const fileInput = useRef<HTMLInputElement>(null)
+  const importSequence = useRef(0)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => () => { importSequence.current += 1 }, [])
+  const importFile = async (files: FileList | null) => {
+    if (!files?.length) return
+    const sequence = ++importSequence.current
+    setError('')
+    setBusy(false)
+    if (files.length !== 1) {
+      setError('请一次导入一张 PNG、JPG 或 WebP 图片。')
+      return
+    }
+    const file = files[0]
+    setBusy(true)
+    try {
+      const { bitmap, format } = await decodeLocalImage(file)
+      try {
+        if (sequence !== importSequence.current) return
+        document.importImage({ name: file.name, format, width: bitmap.width, height: bitmap.height }, bitmap)
+      } finally {
+        bitmap.close()
+      }
+    } catch (cause) {
+      if (sequence === importSequence.current) setError(cause instanceof Error ? cause.message : '图片导入失败，请重试。')
+    } finally {
+      if (sequence === importSequence.current) setBusy(false)
+    }
+  }
+  const zoom = (factor: number) => document.setView({ ...state.view, zoom: Math.max(0.1, Math.min(8, state.view.zoom * factor)) })
+  const resized = state.image && (state.image.width !== state.image.originalWidth || state.image.height !== state.image.originalHeight)
   return (
-    <div className="workspace">
+    <div className="workspace" onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy' }} onDrop={(event) => { event.preventDefault(); void importFile(event.dataTransfer.files) }}>
+      <input ref={fileInput} type="file" hidden accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" aria-label="选择本地图片" onChange={(event) => { void importFile(event.target.files); event.target.value = '' }} />
       <header className="topbar">
         <a className="wordmark" href="/">theShadrr<span>®</span></a>
         <span className="project-name">未命名实验 <span>/ 001</span></span>
@@ -31,20 +66,23 @@ function Workspace({ document }: { document: EditorDocument }) {
           <div className="panel-foot">按顺序叠加 · 自由实验</div>
         </aside>
         <section className="canvas-panel" aria-labelledby="canvas-title">
-          <div className="canvas-toolbar"><h2 id="canvas-title">画布 <span>/ PREVIEW</span></h2><span>{Math.round(state.view.zoom * 100)}%</span></div>
-          <div className="canvas-space">
+          <div className="canvas-toolbar"><h2 id="canvas-title">画布 <span>/ PREVIEW</span></h2><div className="view-controls"><button disabled={!state.image} onClick={() => zoom(1 / 1.25)} aria-label="缩小预览">−</button><span>{Math.round(state.view.zoom * 100)}%</span><button disabled={!state.image} onClick={() => zoom(1.25)} aria-label="放大预览">＋</button><button disabled={!state.image} onClick={() => document.setView({ zoom: 1, pan: { x: 0, y: 0 } })}>适应画布</button></div></div>
+          <div className="canvas-space" aria-busy={busy}>
             <span className="coordinate top-left" aria-hidden="true">＋</span><span className="coordinate bottom-right" aria-hidden="true">＋</span>
-            <div className="import-guide">
+            {state.image ? <CanvasPreview document={document} /> : <div className="import-guide">
               <div className="artwork" aria-hidden="true"><div /><div /><div /></div>
               <span className="eyebrow">YOUR NEXT EXPERIMENT</span>
               <h1>给图像一点新想法。</h1>
               <p>从本机导入一张图片，开启视觉实验。</p>
-              <button className="import-button" disabled aria-describedby="import-status">＋ 导入图片</button>
+              <button className="import-button" disabled={busy} onClick={() => fileInput.current?.click()}>＋ 导入图片</button>
               <span className="formats">PNG · JPG · WebP</span>
-              <p className="availability" id="import-status">图片导入即将开放</p>
-            </div>
+              <p className="availability">也可以将图片拖入工作台</p>
+            </div>}
           </div>
-          <div className="canvas-footer"><span>尚未导入图片</span><span>原图与处理均留在本机</span></div>
+          {busy && <p className="import-message" role="status">正在本地读取并处理图片…</p>}
+          {error && <p className="import-message error" role="alert">{error}</p>}
+          {resized && <p className="import-message" role="status">原图 {state.image!.originalWidth} × {state.image!.originalHeight} 超过最长边 4096px，已在本地缩小为 {state.image!.width} × {state.image!.height}。导出将基于缩小后的图片。</p>}
+          <div className="canvas-footer"><span className="image-name">{state.image ? `${state.image.name} · ${state.image.width} × ${state.image.height}` : '尚未导入图片'}</span>{state.image && <button disabled={busy} onClick={() => fileInput.current?.click()}>替换图片</button>}<span>原图与处理均留在本机</span></div>
         </section>
         <aside className="panel parameters" aria-labelledby="parameters-title">
           <div className="panel-heading"><h2 id="parameters-title">参数</h2><span>↗</span></div>
