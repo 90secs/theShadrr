@@ -2,6 +2,36 @@ import { describe, expect, it } from 'vitest'
 import { createEditorDocument } from './editor-document'
 
 describe('Editor Document', () => {
+  it('validates halftone boundaries atomically without accepting noise parameters', () => {
+    const document = createEditorDocument()
+    const id = document.addEffect('halftone')
+    const before = document.getSnapshot()
+    const invalidParameters: Record<string, number | string>[] = [{ size: 1 }, { size: 65 }, { size: 2.5 }, { angle: -1 }, { angle: 181 }, { angle: NaN }, { contrast: -1 }, { contrast: 3.1 }, { contrast: Infinity }, { shape: 'triangle' }, { intensity: 0.2 }, { size: 12, seed: 4 }]
+    for (const parameters of invalidParameters) {
+      expect(() => document.updateParameters(id, parameters)).toThrow()
+      expect(document.getSnapshot()).toBe(before)
+    }
+    document.updateParameters(id, { size: 2, angle: 0, contrast: 0, shape: 'square' })
+    expect(document.getSnapshot().layers[0].parameters).toEqual({ size: 2, angle: 0, contrast: 0, shape: 'square' })
+    document.updateParameters(id, { size: 64, angle: 180, contrast: 3, shape: 'diamond' })
+    expect(document.getSnapshot().layers[0].parameters).toEqual({ size: 64, angle: 180, contrast: 3, shape: 'diamond' })
+  })
+  it('adds halftone with print defaults and resets only its parameters', () => {
+    const document = createEditorDocument()
+    const noise = document.addEffect('noise')
+    const id = document.addEffect('halftone')
+    expect(document.getSnapshot().selectedLayerId).toBe(id)
+    expect(document.getSnapshot().layers[1]).toEqual({ id, type: 'halftone', parameters: { size: 8, shape: 'circle', angle: 45, contrast: 1 }, visible: true, opacity: 1, blendMode: 'normal' })
+    document.updateParameters(id, { size: 16, shape: 'square', angle: 90, contrast: 2 })
+    document.setLayerOpacity(id, 0.5)
+    document.setLayerBlendMode(id, 'multiply')
+    document.setLayerVisible(id, false)
+    document.moveLayer(id, 0)
+    expect(document.getSnapshot().layers[0]).toMatchObject({ id, parameters: { size: 16, shape: 'square', angle: 90, contrast: 2 } })
+    document.resetLayerParameters(id)
+    expect(document.getSnapshot().layers[0]).toMatchObject({ parameters: { size: 8, shape: 'circle', angle: 45, contrast: 1 }, opacity: 0.5, blendMode: 'multiply', visible: false })
+    expect(document.getSnapshot().layers[1]).toMatchObject({ id: noise, parameters: { intensity: 0.3, size: 1, colored: false, seed: 1 } })
+  })
   it('rejects invalid edits atomically and accepts noise parameter boundaries', () => {
     const document = createEditorDocument()
     const id = document.addEffect('noise')

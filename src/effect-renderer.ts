@@ -15,7 +15,11 @@ in vec2 uv;
 out vec4 result;
 uniform sampler2D source;
 uniform vec2 resolution;
-uniform bool applyNoise;
+uniform int effect;
+uniform float dotSize;
+uniform int dotShape;
+uniform float angle;
+uniform float contrast;
 uniform float intensity;
 uniform float grainSize;
 uniform bool colored;
@@ -45,11 +49,31 @@ float blend(float b, float s) {
 }
 void main() {
   vec4 base = texture(source, uv);
-  if (!applyNoise) { result = base; return; }
-  uvec2 cell = uvec2(floor(uv * resolution / grainSize));
-  float mono = randomValue(cell, 0u);
-  vec3 grain = colored ? vec3(mono, randomValue(cell, 1u), randomValue(cell, 2u)) : vec3(mono);
-  vec3 effected = clamp(base.rgb + (grain - 0.5) * intensity, 0.0, 1.0);
+  if (effect == 0) { result = base; return; }
+  vec3 effected;
+  if (effect == 1) {
+    uvec2 cell = uvec2(floor(uv * resolution / grainSize));
+    float mono = randomValue(cell, 0u);
+    vec3 grain = colored ? vec3(mono, randomValue(cell, 1u), randomValue(cell, 2u)) : vec3(mono);
+    effected = clamp(base.rgb + (grain - 0.5) * intensity, 0.0, 1.0);
+  } else {
+    float c = cos(angle), s = sin(angle);
+    mat2 rotation = mat2(c, s, -s, c);
+    vec2 grid = rotation * (uv * resolution) / dotSize;
+    vec2 center = transpose(rotation) * ((floor(grid) + 0.5) * dotSize);
+    vec4 sampleColor = texture(source, center / resolution);
+    // Transparent surroundings act as paper, while original alpha stays intact.
+    float luminance = dot(mix(vec3(1.0), sampleColor.rgb, sampleColor.a), vec3(0.2126, 0.7152, 0.0722));
+    float ink = 1.0 - clamp((luminance - 0.5) * contrast + 0.5, 0.0, 1.0);
+    vec2 local = abs(fract(grid) - 0.5);
+    float distanceToCenter = dotShape == 1 ? max(local.x, local.y) : dotShape == 2 ? local.x + local.y : length(local);
+    float radius = dotShape == 1 ? 0.5 * sqrt(ink) : dotShape == 2 ? sqrt(ink * 0.5) : sqrt(ink / 3.14159265);
+    float edge = max(fwidth(distanceToCenter), 0.0001);
+    float coverage = smoothstep(radius - edge * 0.5, radius + edge * 0.5, distanceToCenter);
+    if (ink <= 0.0) coverage = 1.0;
+    if (ink >= 1.0) coverage = 0.0;
+    effected = vec3(coverage);
+  }
   vec3 blended = vec3(blend(base.r, effected.r), blend(base.g, effected.g), blend(base.b, effected.b));
   result = vec4(mix(base.rgb, blended, opacity), base.a);
 }`
@@ -139,15 +163,22 @@ export function createEffectRenderer() {
       let pass = 0
       for (const layer of state.layers) {
         if (!layer.visible || layer.opacity === 0) continue
-        if (layer.type !== 'noise') throw new Error('此效果尚未提供。')
+        if (layer.type !== 'noise' && layer.type !== 'halftone') throw new Error('此效果尚未提供。')
         const target = pass++ % 2
         gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffers[target])
         gl.bindTexture(gl.TEXTURE_2D, current)
-        gl.uniform1i(uniform('applyNoise'), 1)
-        gl.uniform1f(uniform('intensity'), Number(layer.parameters.intensity))
-        gl.uniform1f(uniform('grainSize'), Number(layer.parameters.size))
-        gl.uniform1i(uniform('colored'), layer.parameters.colored ? 1 : 0)
-        gl.uniform1ui(uniform('seed'), Number(layer.parameters.seed))
+        gl.uniform1i(uniform('effect'), layer.type === 'noise' ? 1 : 2)
+        if (layer.type === 'halftone') {
+          gl.uniform1f(uniform('dotSize'), Number(layer.parameters.size))
+          gl.uniform1i(uniform('dotShape'), layer.parameters.shape === 'square' ? 1 : layer.parameters.shape === 'diamond' ? 2 : 0)
+          gl.uniform1f(uniform('angle'), Number(layer.parameters.angle) * Math.PI / 180)
+          gl.uniform1f(uniform('contrast'), Number(layer.parameters.contrast))
+        } else {
+          gl.uniform1f(uniform('intensity'), Number(layer.parameters.intensity))
+          gl.uniform1f(uniform('grainSize'), Number(layer.parameters.size))
+          gl.uniform1i(uniform('colored'), layer.parameters.colored ? 1 : 0)
+          gl.uniform1ui(uniform('seed'), Number(layer.parameters.seed))
+        }
         gl.uniform1f(uniform('opacity'), layer.opacity)
         gl.uniform1i(uniform('blendMode'), blendModes.indexOf(layer.blendMode))
         gl.drawArrays(gl.TRIANGLES, 0, 3)
@@ -155,7 +186,7 @@ export function createEffectRenderer() {
       }
       gl.bindFramebuffer(gl.FRAMEBUFFER, null)
       gl.bindTexture(gl.TEXTURE_2D, current)
-      gl.uniform1i(uniform('applyNoise'), 0)
+      gl.uniform1i(uniform('effect'), 0)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
       previousPixels = state.imagePixels
       previousLayers = state.layers
