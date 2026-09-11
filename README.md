@@ -1,27 +1,34 @@
 # theShadrr
 
-本地图像效果实验工作台，使用 React、TypeScript、Vite 与 Zustand。
+浅色“未来实验室”图像效果工作台，使用 React、TypeScript、Vite、Zustand 与原生 WebGL 2。导入 PNG、JPG 或 WebP，叠加噪点、半调、色彩映射、网格渐变、像素拉伸与高斯模糊，然后在本地导出图片。
 
-当前完成任务 01：浅色桌面三栏空工作台、编辑器文档基础和兼容性说明。图片导入、效果编辑、渲染和导出将在后续任务实现；当前对应入口禁用。
+支持效果排序、混合、不透明度、画布缩放和平移、最多 50 步撤销/重做、效果参数重置与刷新恢复。仅保存编辑设置，刷新后需要重新导入原图；图片不会上传或持久保存。最长边超过 4096px 的输入会缩小并显示提示，导出以缩小后的最高分辨率重新渲染。
 
 ## 开发与验证
 
+需要 Node.js 22.12+ 与 npm。首次运行：
+
 ```sh
-npm install
+npm ci
 npm run dev
 npm test
 npm run build
 npm run lint
+git diff --check
 ```
 
-工作台需要支持 WebGL 2 的桌面浏览器，窗口宽度至少 1024px。窄屏或 WebGL 2 不可用时展示说明页。
+需要支持 WebGL 2 的桌面浏览器，窗口至少 1024px 宽。窄屏或 WebGL 2 不可用时展示说明页。
 
-## 编辑器文档
+`src/editor-document.ts` 是 UI、渲染器和测试共用的高层状态边界；行为测试通过公共文档操作验证用户可见变化。`scripts/verify-release.mjs` 覆盖完整浏览器主流程和兼容性说明，其他 `scripts/verify-*.mjs` 覆盖各功能。运行浏览器验收需本机安装 Microsoft Edge 和 Playwright；默认访问 `http://127.0.0.1:5174`，可通过 `PREVIEW_URL` 改写，也可将 Playwright `index.mjs` 的文件 URL 作为脚本首个参数。
 
-`src/editor-document.ts` 是 UI、渲染器和测试共用的高层状态边界。每次 `createEditorDocument()` 创建独立文档；消费者通过 `getSnapshot()` 读取只读状态、通过 `subscribe()` 订阅变化，并调用公共意图操作（当前为 `setView`）。不要在组件中另建图像、效果链或导出设置状态。
+```sh
+npm run preview -- --host 127.0.0.1 --port 5174
+node scripts/verify-release.mjs
+node scripts/verify-export.mjs
+```
 
-文档类型包含输入图像元数据、有序效果层与参数、当前选择层、画布视图和导出设置。后续任务将在此接口上增添图片导入、图层编辑与历史操作。图像二进制资源不属于元数据。
+## Vercel 静态发布准备
 
-文档行为测试位于 `src/editor-document.test.ts`，不依赖 React 内部状态或 Zustand 实现细节。
+`vercel.json` 已指定 Vite、构建命令 `npm run build` 和输出目录 `dist`。将项目根目录作为 Root Directory，使用 Node.js 22.x，安装命令使用 `npm ci`；无需环境变量、数据库、API、账户服务或服务器函数。构建输出是 HTML、CSS、JavaScript 和静态 SVG，图片处理与导出只发生在用户浏览器内。初版没有反馈入口、分析脚本或外部字体。
 
-任务 01 浏览器验收：打开桌面页面检查三栏与空态；在 1024px 与 1023px 间调整窗口检查切换；关闭 WebGL 2 后重新加载检查兼容性说明。当前尚未建立完整浏览器自动化测试套件。
+发布前执行上述全部检查，并用 `npm run preview` 验收生产构建。获准发布后，可在 Vercel 导入仓库并使用这些设置；发布后复验导入、组合效果、撤销/重做、刷新后重新导入和三种格式下载。当前仅完成静态发布准备，未创建远程项目、未部署、未推送。
