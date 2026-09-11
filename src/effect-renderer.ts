@@ -14,6 +14,9 @@ precision highp int;
 in vec2 uv;
 out vec4 result;
 uniform sampler2D source;
+uniform sampler2D blurred;
+uniform float blurRadius;
+uniform vec2 blurAxis;
 uniform vec2 resolution;
 uniform int effect;
 uniform float dotSize;
@@ -60,8 +63,30 @@ float blend(float b, float s) {
 void main() {
   vec4 base = texture(source, uv);
   if (effect == 0) { result = base; return; }
+  if (effect == 6) {
+    if (blurRadius == 0.0) { result = base; return; }
+    vec4 total = vec4(0.0);
+    float weights = 0.0;
+    float sigma = max(blurRadius / 3.0, 0.25);
+    // Separable Gaussian, truncated at three sigma. Weight premultiplied
+    // color so transparent pixels cannot introduce dark fringes.
+    for (int i = -64; i <= 64; i++) {
+      if (abs(float(i)) > ceil(blurRadius)) continue;
+      float weight = exp(-float(i * i) / (2.0 * sigma * sigma));
+      vec4 sampleColor = texture(source, uv + blurAxis * float(i) / resolution);
+      total += vec4(sampleColor.rgb * sampleColor.a, sampleColor.a) * weight;
+      weights += weight;
+    }
+    result = vec4(total.a > 0.0 ? total.rgb / total.a : vec3(0.0), total.a / weights);
+    return;
+  }
   vec3 effected;
-  if (effect == 1) {
+  float effectAlpha = base.a;
+  if (effect == 7) {
+    vec4 blurredColor = texture(blurred, uv);
+    effected = blurredColor.rgb;
+    effectAlpha = blurredColor.a;
+  } else if (effect == 1) {
     uvec2 cell = uvec2(floor(uv * resolution / grainSize));
     float mono = randomValue(cell, 0u);
     vec3 grain = colored ? vec3(mono, randomValue(cell, 1u), randomValue(cell, 2u)) : vec3(mono);
@@ -120,6 +145,12 @@ void main() {
     effected = vec3(coverage);
   }
   vec3 blended = vec3(blend(base.r, effected.r), blend(base.g, effected.g), blend(base.b, effected.b));
+  if (effect == 7) {
+    float alpha = mix(base.a, effectAlpha, opacity);
+    vec3 color = mix(base.rgb * base.a, mix(effected, blended, base.a) * effectAlpha, opacity);
+    result = vec4(alpha > 0.0 ? color / alpha : vec3(0.0), alpha);
+    return;
+  }
   result = vec4(mix(base.rgb, blended, opacity), base.a);
 }`
 
@@ -153,7 +184,7 @@ export function createEffectRenderer() {
     shaders.forEach((shader) => gl.attachShader(program!, shader))
     gl.linkProgram(program)
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) || 'Shader 链接失败。')
-    for (let index = 0; index < 3; index++) {
+    for (let index = 0; index < 5; index++) {
       const texture = gl.createTexture()
       if (!texture) throw new Error('无法分配图像纹理。')
       textures.push(texture)
@@ -184,7 +215,8 @@ export function createEffectRenderer() {
       if (!allocated || canvas.width !== width || canvas.height !== height) {
         canvas.width = width
         canvas.height = height
-        for (let index = 0; index < 2; index++) {
+        gl.activeTexture(gl.TEXTURE0)
+        for (let index = 0; index < 4; index++) {
           gl.bindTexture(gl.TEXTURE_2D, textures[index + 1])
           gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
           gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffers[index])
@@ -208,12 +240,30 @@ export function createEffectRenderer() {
       let pass = 0
       for (const layer of state.layers) {
         if (!layer.visible || layer.opacity === 0) continue
-        if (layer.type !== 'noise' && layer.type !== 'halftone' && layer.type !== 'color-map' && layer.type !== 'mesh-gradient' && layer.type !== 'pixel-stretch') throw new Error('此效果尚未提供。')
+        if (layer.type !== 'noise' && layer.type !== 'halftone' && layer.type !== 'color-map' && layer.type !== 'mesh-gradient' && layer.type !== 'pixel-stretch' && layer.type !== 'gaussian-blur') throw new Error('此效果尚未提供。')
+        if (layer.type === 'gaussian-blur') {
+          gl.uniform1i(uniform('effect'), 6)
+          gl.uniform1i(uniform('blurred'), 0)
+          gl.uniform1f(uniform('blurRadius'), Number(layer.parameters.radius))
+          // Scratch targets preserve the layer input for its single composition.
+          for (let axis = 0; axis < 2; axis++) {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffers[axis + 2])
+            gl.bindTexture(gl.TEXTURE_2D, axis === 0 ? current : textures[3])
+            gl.uniform2f(uniform('blurAxis'), axis === 0 ? 1 : 0, axis === 1 ? 1 : 0)
+            gl.drawArrays(gl.TRIANGLES, 0, 3)
+          }
+          gl.activeTexture(gl.TEXTURE1)
+          gl.bindTexture(gl.TEXTURE_2D, textures[4])
+          gl.uniform1i(uniform('blurred'), 1)
+          gl.activeTexture(gl.TEXTURE0)
+        }
         const target = pass++ % 2
         gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffers[target])
         gl.bindTexture(gl.TEXTURE_2D, current)
-        gl.uniform1i(uniform('effect'), layer.type === 'pixel-stretch' ? 5 : layer.type === 'mesh-gradient' ? 4 : layer.type === 'color-map' ? 3 : layer.type === 'noise' ? 1 : 2)
-        if (layer.type === 'pixel-stretch') {
+        gl.uniform1i(uniform('effect'), layer.type === 'gaussian-blur' ? 7 : layer.type === 'pixel-stretch' ? 5 : layer.type === 'mesh-gradient' ? 4 : layer.type === 'color-map' ? 3 : layer.type === 'noise' ? 1 : 2)
+        if (layer.type === 'gaussian-blur') {
+          // Radius was applied in the two sampling passes above.
+        } else if (layer.type === 'pixel-stretch') {
           gl.uniform1i(uniform('stretchVertical'), layer.parameters.direction === 'vertical' ? 1 : 0)
           gl.uniform1f(uniform('stretchDistance'), Number(layer.parameters.distance))
           gl.uniform1f(uniform('stretchDensity'), Number(layer.parameters.density))

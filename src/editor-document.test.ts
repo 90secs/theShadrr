@@ -1,6 +1,37 @@
 import { describe, expect, it } from 'vitest'
 import { createEditorDocument } from './editor-document'
 
+it('validates blur radius atomically, including zero and the maximum radius', () => {
+  const document = createEditorDocument()
+  const id = document.addEffect('gaussian-blur')
+  for (const radius of [0, 0.5, 64]) {
+    document.updateParameters(id, { radius })
+    expect(document.getSnapshot().layers[0].parameters).toEqual({ radius })
+  }
+  const before = document.getSnapshot()
+  const invalidParameters: Record<string, number | string>[] = [{ radius: -1 }, { radius: 65 }, { radius: NaN }, { radius: Infinity }, { radius: '8' }, { radius: 8, intensity: 1 }]
+  for (const parameters of invalidParameters) {
+    expect(() => document.updateParameters(id, parameters)).toThrow(RangeError)
+    expect(document.getSnapshot()).toBe(before)
+  }
+})
+
+it('adds and resets Gaussian blur while retaining its composition and order', () => {
+  const document = createEditorDocument()
+  const noise = document.addEffect('noise')
+  const blur = document.addEffect('gaussian-blur')
+  expect(document.getSnapshot().layers[1]).toMatchObject({ id: blur, parameters: { radius: 8 }, visible: true, opacity: 1, blendMode: 'normal' })
+  document.updateParameters(blur, { radius: 24 })
+  document.setLayerOpacity(blur, 0.4)
+  document.setLayerBlendMode(blur, 'screen')
+  document.setLayerVisible(blur, false)
+  document.moveLayer(blur, 0)
+  document.resetLayerParameters(blur)
+  expect(document.getSnapshot().layers.map((layer) => layer.id)).toEqual([blur, noise])
+  expect(document.getSnapshot().layers[0]).toMatchObject({ parameters: { radius: 8 }, visible: false, opacity: 0.4, blendMode: 'screen' })
+  expect(document.getSnapshot().selectedLayerId).toBe(blur)
+})
+
 describe('Editor Document', () => {
   it('validates pixel stretch edits atomically and accepts parameter boundaries', () => {
     const document = createEditorDocument()

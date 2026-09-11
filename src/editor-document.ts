@@ -11,7 +11,8 @@ export const colorMapDefaults = { shadows: '#172554', midtones: '#a3e635', highl
 export type MeshPoint = { readonly color: string; readonly x: number; readonly y: number }
 export const meshGradientDefaults = { points: [{ color: '#172554', x: 0.2, y: 0.25 }, { color: '#a3e635', x: 0.8, y: 0.3 }, { color: '#f5a9cb', x: 0.5, y: 0.8 }], blur: 0.5 } as const
 export const pixelStretchDefaults = { direction: 'horizontal', distance: 160, density: 0.35, seed: 1 } as const
-const defaultsFor = (type: EffectType) => structuredClone(type === 'pixel-stretch' ? pixelStretchDefaults : type === 'mesh-gradient' ? meshGradientDefaults : type === 'color-map' ? colorMapDefaults : type === 'halftone' ? halftoneDefaults : noiseDefaults)
+export const gaussianBlurDefaults = { radius: 8 } as const
+const defaultsFor = (type: EffectType) => structuredClone(type === 'gaussian-blur' ? gaussianBlurDefaults : type === 'pixel-stretch' ? pixelStretchDefaults : type === 'mesh-gradient' ? meshGradientDefaults : type === 'color-map' ? colorMapDefaults : type === 'halftone' ? halftoneDefaults : noiseDefaults)
 export const blendModes: readonly BlendMode[] = ['normal', 'multiply', 'screen', 'overlay', 'soft-light', 'hard-light', 'color-dodge', 'difference']
 
 export interface ImageMetadata {
@@ -71,8 +72,8 @@ export function createEditorDocument() {
   return {
     getSnapshot: store.getState,
     subscribe: (listener: () => void) => store.subscribe(listener),
-    addEffect(type: 'noise' | 'halftone' | 'color-map' | 'mesh-gradient' | 'pixel-stretch') {
-      if (type !== 'noise' && type !== 'halftone' && type !== 'color-map' && type !== 'mesh-gradient' && type !== 'pixel-stretch') throw new Error('此效果尚未提供。')
+    addEffect(type: EffectType) {
+      if (type !== 'noise' && type !== 'halftone' && type !== 'color-map' && type !== 'mesh-gradient' && type !== 'pixel-stretch' && type !== 'gaussian-blur') throw new Error('此效果尚未提供。')
       const id = crypto.randomUUID()
       const layer: EffectLayer = { id, type, parameters: defaultsFor(type), visible: true, opacity: 1, blendMode: 'normal' }
       store.setState((state) => ({ layers: [...state.layers, layer], selectedLayerId: id }))
@@ -94,7 +95,9 @@ export function createEditorDocument() {
     updateParameters(id: string, parameters: Readonly<Record<string, ParameterValue>>) {
       const layer = requireLayer(id)
       for (const [key, value] of Object.entries(parameters)) {
-        const valid = layer.type === 'pixel-stretch' ? (
+        const valid = layer.type === 'gaussian-blur' ? (
+          key === 'radius' && typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 64
+        ) : layer.type === 'pixel-stretch' ? (
           key === 'direction' ? value === 'horizontal' || value === 'vertical'
             : typeof value === 'number' && Number.isFinite(value) && (
               key === 'distance' ? Number.isInteger(value) && value >= 0 && value <= 4096
@@ -120,7 +123,7 @@ export function createEditorDocument() {
             key === 'intensity' ? value >= 0 && value <= 1
               : key === 'size' ? Number.isInteger(value) && value >= 1 && value <= 32
                 : key === 'seed' && Number.isInteger(value) && value >= 0 && value <= 999999)
-        if (!valid) throw new RangeError(layer.type === 'pixel-stretch' ? '无效的像素拉伸参数。' : layer.type === 'mesh-gradient' ? '网格渐变需要 2 至 5 个有效颜色点，位置与模糊度在 0 到 1 之间。' : layer.type === 'color-map' ? '无效的色彩映射参数。' : layer.type === 'halftone' ? '无效的半调参数。' : '无效的噪点参数。')
+        if (!valid) throw new RangeError(layer.type === 'gaussian-blur' ? '模糊半径必须在 0 到 64 像素之间。' : layer.type === 'pixel-stretch' ? '无效的像素拉伸参数。' : layer.type === 'mesh-gradient' ? '网格渐变需要 2 至 5 个有效颜色点，位置与模糊度在 0 到 1 之间。' : layer.type === 'color-map' ? '无效的色彩映射参数。' : layer.type === 'halftone' ? '无效的半调参数。' : '无效的噪点参数。')
       }
       updateLayer(id, { parameters: { ...layer.parameters, ...structuredClone(parameters) } })
     },

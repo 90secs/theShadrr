@@ -2,7 +2,7 @@ import { useState, useSyncExternalStore } from 'react'
 import { blendModes, type BlendMode, type EditorDocument, type EffectLayer, type MeshPoint } from './editor-document'
 
 const blendLabels: Record<BlendMode, string> = { normal: '正常', multiply: '正片叠底', screen: '滤色', overlay: '叠加', 'soft-light': '柔光', 'hard-light': '强光', 'color-dodge': '颜色减淡', difference: '差值' }
-const effectLabel = (type: string) => type === 'pixel-stretch' ? '像素拉伸' : type === 'mesh-gradient' ? '网格渐变' : type === 'color-map' ? '色彩映射' : type === 'halftone' ? '半调' : '噪点'
+const effectLabel = (type: string) => type === 'gaussian-blur' ? '高斯模糊' : type === 'pixel-stretch' ? '像素拉伸' : type === 'mesh-gradient' ? '网格渐变' : type === 'color-map' ? '色彩映射' : type === 'halftone' ? '半调' : '噪点'
 
 function MeshControls({ document, layer }: { document: EditorDocument; layer: EffectLayer }) {
   const [selected, setSelected] = useState(0)
@@ -27,7 +27,7 @@ export function EffectChain({ document }: { document: EditorDocument }) {
   return <aside className="panel effects" aria-labelledby="effects-title">
     <div className="panel-heading"><h2 id="effects-title">效果链</h2><span>{String(state.layers.length).padStart(2, '0')}</span></div>
     <button className="add-effect" disabled={!state.image} aria-expanded={menuOpen} aria-controls="effect-menu" onClick={() => setMenuOpen(!menuOpen)}>＋ 添加效果</button>
-    {menuOpen && <div id="effect-menu" className="effect-menu">{(['noise', 'halftone', 'color-map', 'mesh-gradient', 'pixel-stretch'] as const).map((type) => <button key={type} onClick={() => { document.addEffect(type); setMenuOpen(false) }}>{effectLabel(type)} <span>{type.replace('-', ' ').toUpperCase()}</span></button>)}</div>}
+    {menuOpen && <div id="effect-menu" className="effect-menu">{(['noise', 'halftone', 'color-map', 'mesh-gradient', 'pixel-stretch', 'gaussian-blur'] as const).map((type) => <button key={type} onClick={() => { document.addEffect(type); setMenuOpen(false) }}>{effectLabel(type)} <span>{type.replace('-', ' ').toUpperCase()}</span></button>)}</div>}
     {state.layers.length ? <ol className="layer-list" aria-label="效果按从上到下顺序处理">
       {state.layers.map((layer, index) => <li key={layer.id} className={`layer-row ${state.selectedLayerId === layer.id ? 'selected' : ''} ${!layer.visible ? 'hidden-layer' : ''}`}
         draggable onDragStart={(event) => { setDragged(layer.id); event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', layer.id) }}
@@ -53,7 +53,10 @@ export function EffectParameters({ document }: { document: EditorDocument }) {
     <div className="panel-heading"><h2 id="parameters-title">参数</h2><span>{layer ? layer.type.replace('-', ' ').toUpperCase() : '↗'}</span></div>
     {layer ? <div className="parameter-controls" key={layer.id}>
       <h3>{effectLabel(layer.type)}</h3>
-      {layer.type === 'pixel-stretch' ? <>
+      {layer.type === 'gaussian-blur' ? <>
+        <p>柔化图片和前序效果。半径以原图像素计，0 表示不模糊。</p>
+        <label>模糊半径 <span className="parameter-value">{Number(layer.parameters.radius)} px</span><input aria-label="模糊半径" type="range" min="0" max="64" step="0.5" value={Number(layer.parameters.radius)} onChange={(event) => document.updateParameters(layer.id, { radius: Number(event.target.value) })} /></label>
+      </> : layer.type === 'pixel-stretch' ? <>
         <p>将随机条带中的像素延展，制造数字位移感。</p>
         <label>方向<select aria-label="方向" value={String(layer.parameters.direction)} onChange={(event) => document.updateParameters(layer.id, { direction: event.target.value })}><option value="horizontal">水平</option><option value="vertical">垂直</option></select></label>
         <label>距离 <span className="parameter-value">{Number(layer.parameters.distance)} px</span><input aria-label="距离" type="range" min="0" max="4096" step="1" value={Number(layer.parameters.distance)} onChange={(event) => document.updateParameters(layer.id, { distance: Number(event.target.value) })} /></label>
