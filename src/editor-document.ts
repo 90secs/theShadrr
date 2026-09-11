@@ -5,6 +5,9 @@ export type EffectType = 'noise' | 'halftone' | 'color-map' | 'mesh-gradient' | 
 export type BlendMode = 'normal' | 'multiply' | 'screen' | 'overlay' | 'soft-light' | 'hard-light' | 'color-dodge' | 'difference'
 type ParameterValue = number | string | boolean | readonly { readonly [key: string]: number | string }[]
 
+export const noiseDefaults = { intensity: 0.3, size: 1, colored: false, seed: 1 } as const
+export const blendModes: readonly BlendMode[] = ['normal', 'multiply', 'screen', 'overlay', 'soft-light', 'hard-light', 'color-dodge', 'difference']
+
 export interface ImageMetadata {
   readonly name: string
   readonly format: ImageFormat
@@ -49,9 +52,70 @@ export function createEditorDocument() {
     exportSettings: { format: 'png', quality: 0.92 },
   }))
 
+  const requireLayer = (id: string) => {
+    const layer = store.getState().layers.find((candidate) => candidate.id === id)
+    if (!layer) throw new Error('效果层不存在。')
+    return layer
+  }
+  const updateLayer = (id: string, patch: Partial<EffectLayer>) => {
+    requireLayer(id)
+    store.setState((state) => ({ layers: state.layers.map((layer) => layer.id === id ? { ...layer, ...patch } : layer) }))
+  }
+
   return {
     getSnapshot: store.getState,
     subscribe: (listener: () => void) => store.subscribe(listener),
+    addEffect(type: 'noise') {
+      if (type !== 'noise') throw new Error('此效果尚未提供。')
+      const id = crypto.randomUUID()
+      const layer: EffectLayer = { id, type, parameters: { ...noiseDefaults }, visible: true, opacity: 1, blendMode: 'normal' }
+      store.setState((state) => ({ layers: [...state.layers, layer], selectedLayerId: id }))
+      return id
+    },
+    selectLayer(id: string | null) {
+      if (id !== null) requireLayer(id)
+      store.setState({ selectedLayerId: id })
+    },
+    moveLayer(id: string, index: number) {
+      const layer = requireLayer(id)
+      const current = store.getState().layers
+      if (!Number.isInteger(index) || index < 0 || index >= current.length) throw new RangeError('无效的效果层位置。')
+      const layers = current.filter((candidate) => candidate.id !== id)
+      layers.splice(index, 0, layer)
+      store.setState({ layers })
+    },
+    setLayerVisible(id: string, visible: boolean) { updateLayer(id, { visible }) },
+    updateParameters(id: string, parameters: Readonly<Record<string, ParameterValue>>) {
+      const layer = requireLayer(id)
+      for (const [key, value] of Object.entries(parameters)) {
+        const valid = key === 'colored' ? typeof value === 'boolean'
+          : typeof value === 'number' && Number.isFinite(value) && (
+            key === 'intensity' ? value >= 0 && value <= 1
+              : key === 'size' ? Number.isInteger(value) && value >= 1 && value <= 32
+                : key === 'seed' && Number.isInteger(value) && value >= 0 && value <= 999999)
+        if (!valid) throw new RangeError('无效的噪点参数。')
+      }
+      updateLayer(id, { parameters: { ...layer.parameters, ...parameters } })
+    },
+    resetLayerParameters(id: string) {
+      requireLayer(id)
+      updateLayer(id, { parameters: { ...noiseDefaults } })
+    },
+    setLayerOpacity(id: string, opacity: number) {
+      if (!Number.isFinite(opacity) || opacity < 0 || opacity > 1) throw new RangeError('不透明度必须在 0 到 1 之间。')
+      updateLayer(id, { opacity })
+    },
+    setLayerBlendMode(id: string, blendMode: BlendMode) {
+      if (!blendModes.includes(blendMode)) throw new RangeError('不支持此混合模式。')
+      updateLayer(id, { blendMode })
+    },
+    removeLayer(id: string) {
+      requireLayer(id)
+      const state = store.getState()
+      const index = state.layers.findIndex((layer) => layer.id === id)
+      const layers = state.layers.filter((layer) => layer.id !== id)
+      store.setState({ layers, selectedLayerId: state.selectedLayerId === id ? (layers[Math.min(index, layers.length - 1)]?.id ?? null) : state.selectedLayerId })
+    },
     importImage(input: { name: string; format: string; width: number; height: number }, source?: CanvasImageSource) {
       if (input.format !== 'png' && input.format !== 'jpg' && input.format !== 'webp') {
         throw new Error('不支持此图片格式，请选择 PNG、JPG 或 WebP 图片。')

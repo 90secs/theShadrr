@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createEditorDocument, type EditorDocument } from './editor-document'
 import { decodeLocalImage } from './local-image'
 import { CanvasPreview } from './CanvasPreview'
+import { EffectChain, EffectParameters } from './EffectPanels'
 import './App.css'
 
 function supportsWebGL2() {
@@ -59,12 +60,7 @@ function Workspace({ document }: { document: EditorDocument }) {
         <button disabled>导出图像 ↗</button>
       </header>
       <main className="editor" aria-label="图像效果工作台">
-        <aside className="panel effects" aria-labelledby="effects-title">
-          <div className="panel-heading"><h2 id="effects-title">效果链</h2><span>{String(state.layers.length).padStart(2, '0')}</span></div>
-          <button className="add-effect" disabled>＋ 添加效果</button>
-          <div className="panel-empty"><span className="layer-symbol" aria-hidden="true">▱</span><h3>从一张图片开始</h3><p>导入图片后，在这里叠加效果，<br />探索属于你的视觉语言。</p></div>
-          <div className="panel-foot">按顺序叠加 · 自由实验</div>
-        </aside>
+        <EffectChain document={document} />
         <section className="canvas-panel" aria-labelledby="canvas-title">
           <div className="canvas-toolbar"><h2 id="canvas-title">画布 <span>/ PREVIEW</span></h2><div className="view-controls"><button disabled={!state.image} onClick={() => zoom(1 / 1.25)} aria-label="缩小预览">−</button><span>{Math.round(state.view.zoom * 100)}%</span><button disabled={!state.image} onClick={() => zoom(1.25)} aria-label="放大预览">＋</button><button disabled={!state.image} onClick={() => document.setView({ zoom: 1, pan: { x: 0, y: 0 } })}>适应画布</button></div></div>
           <div className="canvas-space" aria-busy={busy}>
@@ -84,11 +80,7 @@ function Workspace({ document }: { document: EditorDocument }) {
           {resized && <p className="import-message" role="status">原图 {state.image!.originalWidth} × {state.image!.originalHeight} 超过最长边 4096px，已在本地缩小为 {state.image!.width} × {state.image!.height}。导出将基于缩小后的图片。</p>}
           <div className="canvas-footer"><span className="image-name">{state.image ? `${state.image.name} · ${state.image.width} × ${state.image.height}` : '尚未导入图片'}</span>{state.image && <button disabled={busy} onClick={() => fileInput.current?.click()}>替换图片</button>}<span>原图与处理均留在本机</span></div>
         </section>
-        <aside className="panel parameters" aria-labelledby="parameters-title">
-          <div className="panel-heading"><h2 id="parameters-title">参数</h2><span>↗</span></div>
-          <div className="panel-empty"><span className="parameter-symbol" aria-hidden="true">☷</span><h3>每一层，都有可能</h3><p>添加并选择一个效果层，<br />在这里调节它的参数。</p></div>
-          <div className="panel-foot">选择效果 · 调整参数</div>
-        </aside>
+        <EffectParameters document={document} />
       </main>
       <footer className="statusbar"><span><i /> 实验室就绪</span><span>LOCAL IMAGE LAB <b>v0.1</b></span></footer>
     </div>

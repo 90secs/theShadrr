@@ -58,3 +58,25 @@ h2 { font-size: 13px; font-weight: 600; }
 .image-name { overflow-wrap: anywhere; }
 button:not(:disabled) { cursor: pointer; }
 button:focus-visible { outline: 2px solid #183b77; outline-offset: 3px; }
+.effect-menu { margin: 8px 18px; padding: 5px; border: 1px solid #bdc7ae; background: #fff; border-radius: 6px; }
+.effect-menu button { width: 100%; text-align: left; background: #edf4df; }
+.effect-menu span { float: right; font-size: 9px; color: #637250; }
+.layer-list { list-style: none; margin: 18px 12px; padding: 0; }
+.layer-row { margin-bottom: 10px; padding: 6px; border: 1px solid #d5dcce; border-radius: 6px; background: #ffffffa8; }
+.layer-row.selected { border-color: #869f4a; background: #eaf1dc; box-shadow: inset 3px 0 #92ae40; }
+.layer-row.hidden-layer .layer-select { color: #7d8478; }
+.layer-select { width: 100%; display: flex; gap: 12px; text-align: left; background: transparent; border: 0; }
+.layer-select small { margin-left: 8px; font: 10px monospace; }
+.layer-actions { display: flex; justify-content: flex-end; gap: 4px; }
+.layer-actions button { padding: 3px 8px; background: transparent; border-color: transparent; }
+.parameter-controls { padding: 2px 20px 24px; }
+.parameter-controls h3 { font-size: 17px; font-weight: 500; margin: 0 0 10px; }
+.parameter-controls p { font-size: 10px; line-height: 1.7; color: #69766a; margin-bottom: 25px; }
+.parameter-controls label { display: block; font-size: 12px; margin-bottom: 22px; }
+.parameter-value { float: right; font: 11px monospace; color: #69766a; }
+.parameter-controls input[type=range] { display: block; width: 100%; margin: 14px 0 0; accent-color: #779331; }
+.parameter-controls input[type=number], .parameter-controls select { width: 100%; margin-top: 10px; padding: 9px; border: 1px solid #c8d0bf; border-radius: 4px; background: #ffffffb0; color: #243b35; }
+.parameter-controls .checkbox-control { display: flex; align-items: center; gap: 9px; }
+.checkbox-control input { accent-color: #779331; }
+.composition-controls { border-top: 1px solid #d5dcce; margin-top: 24px; padding-top: 25px; }
+.render-error { position: relative; max-width: 85%; padding: 18px; background: #f9e6de; color: #8c302b; font-size: 12px; line-height: 1.7; }

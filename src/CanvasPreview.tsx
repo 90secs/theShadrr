@@ -1,14 +1,21 @@
-import { useEffect, useRef, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { EditorDocument } from './editor-document'
+import { createEffectRenderer } from './effect-renderer'
 
 export function CanvasPreview({ document }: { document: EditorDocument }) {
-  const state = useSyncExternalStore(document.subscribe, document.getSnapshot)
+  const [error, setError] = useState('')
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const drag = useRef<{ id: number; x: number; y: number } | null>(null)
   useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas) return
+    let renderer: ReturnType<typeof createEffectRenderer>
+    try { renderer = createEffectRenderer() } catch (cause) {
+      const failed = requestAnimationFrame(() => setError(cause instanceof Error ? cause.message : '图像处理启动失败。'))
+      return () => cancelAnimationFrame(failed)
+    }
     const draw = () => {
+      const state = document.getSnapshot()
       const { width, height } = canvas.getBoundingClientRect()
       const ratio = window.devicePixelRatio || 1
       canvas.width = Math.round(width * ratio)
@@ -20,14 +27,24 @@ export function CanvasPreview({ document }: { document: EditorDocument }) {
       const scale = Math.max(0.001, fit) * state.view.zoom
       const w = state.image.width * scale
       const h = state.image.height * scale
-      context.drawImage(state.imagePixels, (width - w) / 2 + state.view.pan.x, (height - h) / 2 + state.view.pan.y, w, h)
+      try {
+        const rendered = renderer.render(state)
+        if (rendered) context.drawImage(rendered, (width - w) / 2 + state.view.pan.x, (height - h) / 2 + state.view.pan.y, w, h)
+        setError('')
+      } catch (cause) { setError(cause instanceof Error ? cause.message : '图像处理失败。') }
     }
-    const observer = new ResizeObserver(draw)
+    let frame = 0
+    const schedule = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(draw)
+    }
+    const unsubscribe = document.subscribe(schedule)
+    const observer = new ResizeObserver(schedule)
     observer.observe(canvas)
-    draw()
-    return () => observer.disconnect()
-  }, [state])
-  return <canvas ref={canvasRef} className="image-preview" aria-label="图片预览；拖动平移，使用上方按钮缩放"
+    schedule()
+    return () => { cancelAnimationFrame(frame); unsubscribe(); observer.disconnect(); renderer.dispose() }
+  }, [document])
+  return <><canvas ref={canvasRef} className="image-preview" aria-label="图片预览；拖动平移，使用上方按钮缩放"
     onPointerDown={(event) => {
       if (event.button !== 0) return
       drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY }
@@ -43,5 +60,5 @@ export function CanvasPreview({ document }: { document: EditorDocument }) {
     onPointerUp={() => { drag.current = null }}
     onPointerCancel={() => { drag.current = null }}
     onLostPointerCapture={() => { drag.current = null }}
-  />
+  />{error && <p className="render-error" role="alert">{error}</p>}</>
 }

@@ -2,6 +2,73 @@ import { describe, expect, it } from 'vitest'
 import { createEditorDocument } from './editor-document'
 
 describe('Editor Document', () => {
+  it('rejects invalid edits atomically and accepts noise parameter boundaries', () => {
+    const document = createEditorDocument()
+    const id = document.addEffect('noise')
+    const before = document.getSnapshot()
+    const invalidParameters: Record<string, number | string>[] = [{ intensity: -0.1 }, { intensity: NaN }, { size: 0 }, { size: 33 }, { size: 1.5 }, { seed: -1 }, { seed: 1000000 }, { seed: Infinity }, { colored: 'yes' }, { unknown: 1 }]
+    for (const parameters of invalidParameters) {
+      expect(() => document.updateParameters(id, parameters)).toThrow()
+      expect(document.getSnapshot()).toBe(before)
+    }
+    for (const opacity of [-1, 2, NaN]) expect(() => document.setLayerOpacity(id, opacity)).toThrow()
+    expect(() => document.moveLayer(id, 4)).toThrow()
+    expect(() => document.selectLayer('missing')).toThrow()
+    expect(() => document.removeLayer('missing')).toThrow()
+    expect(document.getSnapshot()).toBe(before)
+    document.updateParameters(id, { intensity: 0, size: 1, seed: 0 })
+    document.setLayerOpacity(id, 0)
+    expect(document.getSnapshot().layers[0]).toMatchObject({ parameters: { intensity: 0, size: 1, seed: 0 }, opacity: 0 })
+    document.updateParameters(id, { intensity: 1, size: 32, seed: 999999 })
+    document.setLayerOpacity(id, 1)
+    expect(document.getSnapshot().layers[0]).toMatchObject({ parameters: { intensity: 1, size: 32, seed: 999999 }, opacity: 1 })
+  })
+  it('edits noise and composition independently and resets only current effect parameters', () => {
+    const document = createEditorDocument()
+    const first = document.addEffect('noise')
+    const second = document.addEffect('noise')
+    document.updateParameters(first, { intensity: 0.8, size: 12, colored: true, seed: 42 })
+    document.setLayerOpacity(first, 0.4)
+    for (const mode of ['normal', 'multiply', 'screen', 'overlay', 'soft-light', 'hard-light', 'color-dodge', 'difference'] as const) {
+      document.setLayerBlendMode(first, mode)
+      expect(document.getSnapshot().layers[0].blendMode).toBe(mode)
+    }
+    expect(document.getSnapshot().layers[0]).toMatchObject({ parameters: { intensity: 0.8, size: 12, colored: true, seed: 42 }, opacity: 0.4 })
+    expect(document.getSnapshot().layers[1]).toMatchObject({ id: second, parameters: { intensity: 0.3, size: 1, colored: false, seed: 1 }, opacity: 1 })
+    document.resetLayerParameters(first)
+    expect(document.getSnapshot().layers[0]).toMatchObject({ parameters: { intensity: 0.3, size: 1, colored: false, seed: 1 }, opacity: 0.4, blendMode: 'difference' })
+  })
+  it('publishes ordered, selected, hidden and deleted layers for rendering', () => {
+    const document = createEditorDocument()
+    const first = document.addEffect('noise')
+    const second = document.addEffect('noise')
+    const third = document.addEffect('noise')
+    document.selectLayer(first)
+    document.moveLayer(third, 0)
+    document.setLayerVisible(first, false)
+    expect(document.getSnapshot().layers.map(({ id, visible }) => ({ id, visible }))).toEqual([
+      { id: third, visible: true }, { id: first, visible: false }, { id: second, visible: true },
+    ])
+    expect(document.getSnapshot().selectedLayerId).toBe(first)
+    document.removeLayer(third)
+    expect(document.getSnapshot().selectedLayerId).toBe(first)
+    document.removeLayer(first)
+    expect(document.getSnapshot().selectedLayerId).toBe(second)
+    document.removeLayer(second)
+    expect(document.getSnapshot().layers).toEqual([])
+    expect(document.getSnapshot().selectedLayerId).toBeNull()
+  })
+  it('adds independently identified noise layers with usable defaults and selects the newest', () => {
+    const document = createEditorDocument()
+    const first = document.addEffect('noise')
+    const second = document.addEffect('noise')
+    expect(first).not.toBe(second)
+    expect(document.getSnapshot().layers).toEqual([first, second].map((id) => ({
+      id, type: 'noise', parameters: { intensity: 0.3, size: 1, colored: false, seed: 1 },
+      visible: true, opacity: 1, blendMode: 'normal',
+    })))
+    expect(document.getSnapshot().selectedLayerId).toBe(second)
+  })
   it('preserves the current image and view when an import is invalid', () => {
     const document = createEditorDocument()
     document.importImage({ name: 'valid.png', format: 'png', width: 100, height: 100 })
