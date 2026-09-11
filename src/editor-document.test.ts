@@ -2,6 +2,36 @@ import { describe, expect, it } from 'vitest'
 import { createEditorDocument } from './editor-document'
 
 describe('Editor Document', () => {
+  it('validates pixel stretch edits atomically and accepts parameter boundaries', () => {
+    const document = createEditorDocument()
+    const id = document.addEffect('pixel-stretch')
+    const before = document.getSnapshot()
+    const invalidParameters: Record<string, number | string>[] = [{ direction: 'diagonal' }, { distance: -1 }, { distance: 4097 }, { distance: 0.5 }, { distance: NaN }, { density: -0.1 }, { density: 1.1 }, { density: Infinity }, { seed: -1 }, { seed: 1000000 }, { seed: 1.5 }, { seed: '1' }, { direction: 'vertical', intensity: 1 }]
+    for (const parameters of invalidParameters) {
+      expect(() => document.updateParameters(id, parameters)).toThrow()
+      expect(document.getSnapshot()).toBe(before)
+    }
+    document.updateParameters(id, { direction: 'vertical', distance: 0, density: 0, seed: 0 })
+    expect(document.getSnapshot().layers[0].parameters).toEqual({ direction: 'vertical', distance: 0, density: 0, seed: 0 })
+    document.updateParameters(id, { direction: 'horizontal', distance: 4096, density: 1, seed: 999999 })
+    expect(document.getSnapshot().layers[0].parameters).toEqual({ direction: 'horizontal', distance: 4096, density: 1, seed: 999999 })
+  })
+  it('adds pixel stretch with defaults and resets it within the shared chain', () => {
+    const document = createEditorDocument()
+    const noise = document.addEffect('noise')
+    const id = document.addEffect('pixel-stretch')
+    expect(document.getSnapshot().selectedLayerId).toBe(id)
+    expect(document.getSnapshot().layers[1]).toMatchObject({ type: 'pixel-stretch', parameters: { direction: 'horizontal', distance: 160, density: 0.35, seed: 1 } })
+    document.updateParameters(id, { direction: 'vertical', distance: 300, density: 0.8, seed: 42 })
+    document.moveLayer(id, 0)
+    document.setLayerVisible(id, false)
+    document.setLayerOpacity(id, 0.4)
+    document.setLayerBlendMode(id, 'difference')
+    expect(document.getSnapshot().layers[0].parameters).toEqual({ direction: 'vertical', distance: 300, density: 0.8, seed: 42 })
+    document.resetLayerParameters(id)
+    expect(document.getSnapshot().layers[0]).toMatchObject({ id, parameters: { direction: 'horizontal', distance: 160, density: 0.35, seed: 1 }, visible: false, opacity: 0.4, blendMode: 'difference' })
+    expect(document.getSnapshot().layers[1].id).toBe(noise)
+  })
   it('manages mesh points with atomic bounds, independent copies and shared composition', () => {
     const document = createEditorDocument()
     const noise = document.addEffect('noise')

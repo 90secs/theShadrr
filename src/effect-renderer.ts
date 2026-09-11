@@ -33,6 +33,9 @@ uniform int pointCount;
 uniform vec2 pointPositions[5];
 uniform vec3 pointColors[5];
 uniform float meshBlur;
+uniform bool stretchVertical;
+uniform float stretchDistance;
+uniform float stretchDensity;
 
 float randomValue(uvec2 cell, uint channel) {
   uint h = cell.x * 374761393u + cell.y * 668265263u + seed * 2246822519u + channel * 3266489917u;
@@ -63,6 +66,23 @@ void main() {
     float mono = randomValue(cell, 0u);
     vec3 grain = colored ? vec3(mono, randomValue(cell, 1u), randomValue(cell, 2u)) : vec3(mono);
     effected = clamp(base.rgb + (grain - 0.5) * intensity, 0.0, 1.0);
+  } else if (effect == 5) {
+    // Repeat one source pixel along randomly selected image-space strips.
+    // A fixed strip width keeps the pattern stable when distance changes.
+    vec2 pixel = uv * resolution;
+    float across = stretchVertical ? pixel.x : pixel.y;
+    float along = stretchVertical ? pixel.y : pixel.x;
+    float extent = stretchVertical ? resolution.y : resolution.x;
+    uvec2 strip = uvec2(uint(floor(across / 4.0)), 0u);
+    float anchor = floor(randomValue(strip, 1u) * (extent - 1.0)) + 0.5;
+    float sign = randomValue(strip, 2u) < 0.5 ? -1.0 : 1.0;
+    float offset = (along - anchor) * sign;
+    vec2 sampleUv = uv;
+    if (stretchDensity > 0.0 && randomValue(strip, 0u) <= stretchDensity && offset >= 0.0 && offset < stretchDistance) {
+      if (stretchVertical) sampleUv.y = anchor / resolution.y;
+      else sampleUv.x = anchor / resolution.x;
+    }
+    effected = texture(source, sampleUv).rgb;
   } else if (effect == 4) {
     vec3 total = vec3(0.0);
     float weights = 0.0;
@@ -188,12 +208,17 @@ export function createEffectRenderer() {
       let pass = 0
       for (const layer of state.layers) {
         if (!layer.visible || layer.opacity === 0) continue
-        if (layer.type !== 'noise' && layer.type !== 'halftone' && layer.type !== 'color-map' && layer.type !== 'mesh-gradient') throw new Error('此效果尚未提供。')
+        if (layer.type !== 'noise' && layer.type !== 'halftone' && layer.type !== 'color-map' && layer.type !== 'mesh-gradient' && layer.type !== 'pixel-stretch') throw new Error('此效果尚未提供。')
         const target = pass++ % 2
         gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffers[target])
         gl.bindTexture(gl.TEXTURE_2D, current)
-        gl.uniform1i(uniform('effect'), layer.type === 'mesh-gradient' ? 4 : layer.type === 'color-map' ? 3 : layer.type === 'noise' ? 1 : 2)
-        if (layer.type === 'mesh-gradient') {
+        gl.uniform1i(uniform('effect'), layer.type === 'pixel-stretch' ? 5 : layer.type === 'mesh-gradient' ? 4 : layer.type === 'color-map' ? 3 : layer.type === 'noise' ? 1 : 2)
+        if (layer.type === 'pixel-stretch') {
+          gl.uniform1i(uniform('stretchVertical'), layer.parameters.direction === 'vertical' ? 1 : 0)
+          gl.uniform1f(uniform('stretchDistance'), Number(layer.parameters.distance))
+          gl.uniform1f(uniform('stretchDensity'), Number(layer.parameters.density))
+          gl.uniform1ui(uniform('seed'), Number(layer.parameters.seed))
+        } else if (layer.type === 'mesh-gradient') {
           const points = layer.parameters.points as readonly MeshPoint[]
           gl.uniform1i(uniform('pointCount'), points.length)
           gl.uniform1f(uniform('meshBlur'), Number(layer.parameters.blur))

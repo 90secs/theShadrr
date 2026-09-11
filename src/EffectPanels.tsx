@@ -2,7 +2,7 @@ import { useState, useSyncExternalStore } from 'react'
 import { blendModes, type BlendMode, type EditorDocument, type EffectLayer, type MeshPoint } from './editor-document'
 
 const blendLabels: Record<BlendMode, string> = { normal: '正常', multiply: '正片叠底', screen: '滤色', overlay: '叠加', 'soft-light': '柔光', 'hard-light': '强光', 'color-dodge': '颜色减淡', difference: '差值' }
-const effectLabel = (type: string) => type === 'mesh-gradient' ? '网格渐变' : type === 'color-map' ? '色彩映射' : type === 'halftone' ? '半调' : '噪点'
+const effectLabel = (type: string) => type === 'pixel-stretch' ? '像素拉伸' : type === 'mesh-gradient' ? '网格渐变' : type === 'color-map' ? '色彩映射' : type === 'halftone' ? '半调' : '噪点'
 
 function MeshControls({ document, layer }: { document: EditorDocument; layer: EffectLayer }) {
   const [selected, setSelected] = useState(0)
@@ -27,7 +27,7 @@ export function EffectChain({ document }: { document: EditorDocument }) {
   return <aside className="panel effects" aria-labelledby="effects-title">
     <div className="panel-heading"><h2 id="effects-title">效果链</h2><span>{String(state.layers.length).padStart(2, '0')}</span></div>
     <button className="add-effect" disabled={!state.image} aria-expanded={menuOpen} aria-controls="effect-menu" onClick={() => setMenuOpen(!menuOpen)}>＋ 添加效果</button>
-    {menuOpen && <div id="effect-menu" className="effect-menu">{(['noise', 'halftone', 'color-map', 'mesh-gradient'] as const).map((type) => <button key={type} onClick={() => { document.addEffect(type); setMenuOpen(false) }}>{effectLabel(type)} <span>{type.replace('-', ' ').toUpperCase()}</span></button>)}</div>}
+    {menuOpen && <div id="effect-menu" className="effect-menu">{(['noise', 'halftone', 'color-map', 'mesh-gradient', 'pixel-stretch'] as const).map((type) => <button key={type} onClick={() => { document.addEffect(type); setMenuOpen(false) }}>{effectLabel(type)} <span>{type.replace('-', ' ').toUpperCase()}</span></button>)}</div>}
     {state.layers.length ? <ol className="layer-list" aria-label="效果按从上到下顺序处理">
       {state.layers.map((layer, index) => <li key={layer.id} className={`layer-row ${state.selectedLayerId === layer.id ? 'selected' : ''} ${!layer.visible ? 'hidden-layer' : ''}`}
         draggable onDragStart={(event) => { setDragged(layer.id); event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', layer.id) }}
@@ -50,10 +50,16 @@ export function EffectParameters({ document }: { document: EditorDocument }) {
   const state = useSyncExternalStore(document.subscribe, document.getSnapshot)
   const layer = state.layers.find((candidate) => candidate.id === state.selectedLayerId)
   return <aside className="panel parameters" aria-labelledby="parameters-title">
-    <div className="panel-heading"><h2 id="parameters-title">参数</h2><span>{layer ? (layer.type === 'mesh-gradient' ? 'MESH GRADIENT' : layer.type === 'color-map' ? 'COLOR MAP' : layer.type === 'halftone' ? 'HALFTONE' : 'NOISE') : '↗'}</span></div>
+    <div className="panel-heading"><h2 id="parameters-title">参数</h2><span>{layer ? layer.type.replace('-', ' ').toUpperCase() : '↗'}</span></div>
     {layer ? <div className="parameter-controls" key={layer.id}>
       <h3>{effectLabel(layer.type)}</h3>
-      {layer.type === 'mesh-gradient' ? <MeshControls document={document} layer={layer} /> : layer.type === 'color-map' ? <>
+      {layer.type === 'pixel-stretch' ? <>
+        <p>将随机条带中的像素延展，制造数字位移感。</p>
+        <label>方向<select aria-label="方向" value={String(layer.parameters.direction)} onChange={(event) => document.updateParameters(layer.id, { direction: event.target.value })}><option value="horizontal">水平</option><option value="vertical">垂直</option></select></label>
+        <label>距离 <span className="parameter-value">{Number(layer.parameters.distance)} px</span><input aria-label="距离" type="range" min="0" max="4096" step="1" value={Number(layer.parameters.distance)} onChange={(event) => document.updateParameters(layer.id, { distance: Number(event.target.value) })} /></label>
+        <label>密度 <span className="parameter-value">{Math.round(Number(layer.parameters.density) * 100)}%</span><input aria-label="密度" type="range" min="0" max="1" step="0.01" value={Number(layer.parameters.density)} onChange={(event) => document.updateParameters(layer.id, { density: Number(event.target.value) })} /></label>
+        <label>随机种子<input type="number" min="0" max="999999" step="1" value={Number(layer.parameters.seed)} onChange={(event) => { if (event.target.value !== '' && event.target.validity.valid) document.updateParameters(layer.id, { seed: Number(event.target.value) }) }} /></label>
+      </> : layer.type === 'mesh-gradient' ? <MeshControls document={document} layer={layer} /> : layer.type === 'color-map' ? <>
         <p>以阴影、中间调与高光重新定义配色。</p>
         {([['shadows', '阴影色'], ['midtones', '中间色'], ['highlights', '高光色']] as const).map(([key, label]) => <label key={key}>{label}<span className="parameter-value">{String(layer.parameters[key]).toUpperCase()}</span><input aria-label={label} type="color" value={String(layer.parameters[key])} onChange={(event) => document.updateParameters(layer.id, { [key]: event.target.value })} /></label>)}
         <label>映射强度 <span className="parameter-value">{Math.round(Number(layer.parameters.intensity) * 100)}%</span><input aria-label="映射强度" type="range" min="0" max="1" step="0.01" value={Number(layer.parameters.intensity)} onChange={(event) => document.updateParameters(layer.id, { intensity: Number(event.target.value) })} /></label>
