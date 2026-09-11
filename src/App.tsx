@@ -3,6 +3,7 @@ import { createEditorDocument, type EditorDocument } from './editor-document'
 import { decodeLocalImage } from './local-image'
 import { CanvasPreview } from './CanvasPreview'
 import { EffectChain, EffectParameters } from './EffectPanels'
+import { ExportControls } from './ExportControls'
 import './App.css'
 
 function supportsWebGL2() {
@@ -61,7 +62,7 @@ function Workspace({ document }: { document: EditorDocument }) {
           <button disabled={!state.canUndo || busy} onClick={() => document.undo()}>↶ 撤销</button>
           <button disabled={!state.canRedo || busy} onClick={() => document.redo()}>↷ 重做</button>
         </div>
-        <button disabled>导出图像 ↗</button>
+        <ExportControls document={document} importing={busy} />
       </header>
       <main className="editor" aria-label="图像效果工作台">
         <EffectChain document={document} />

@@ -127,6 +127,23 @@ export function createEditorDocument(storage?: EditorStorage) {
   return {
     getSnapshot: store.getState,
     subscribe: (listener: () => void) => store.subscribe(listener),
+    setExportSettings(exportSettings: EditorDocumentState['exportSettings']) {
+      if (!['png', 'jpg', 'webp'].includes(exportSettings.format)) throw new RangeError('请选择 PNG、JPG 或 WebP 格式。')
+      if (!Number.isFinite(exportSettings.quality) || exportSettings.quality < 0 || exportSettings.quality > 1) throw new RangeError('导出质量必须在 0 到 1 之间。')
+      commit({ exportSettings: { ...exportSettings } })
+    },
+    prepareExport() {
+      const state = store.getState()
+      if (!state.image) throw new Error('请先导入图片。')
+      const { format, quality } = state.exportSettings
+      return {
+        state,
+        mimeType: format === 'jpg' ? 'image/jpeg' : `image/${format}`,
+        quality: format === 'png' ? undefined : quality,
+        background: format === 'jpg' ? '#ffffff' : null,
+        filename: `${state.image.name.replace(/\.[^.]+$/, '') || 'image'}-theshadrr.${format}`,
+      }
+    },
     undo() {
       const previous = past.pop()
       if (!previous) return

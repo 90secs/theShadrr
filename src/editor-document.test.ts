@@ -1,10 +1,34 @@
 import { describe, expect, it } from 'vitest'
 import { createEditorDocument, editorStorageKey } from './editor-document'
 
+it('prepares full-resolution local exports with format-specific transparency and quality', () => {
+  const document = createEditorDocument()
+  expect(() => document.prepareExport()).toThrow()
+  document.importImage({ name: 'art.source.png', format: 'png', width: 6000, height: 3000 })
+  document.addEffect('noise')
+  document.setView({ zoom: 0.2, pan: { x: 42, y: 50 } })
+  expect(document.prepareExport()).toMatchObject({ mimeType: 'image/png', background: null, quality: undefined, filename: 'art.source-theshadrr.png', state: { image: { width: 4096, height: 2048 }, layers: [{ type: 'noise' }] } })
+  document.setExportSettings({ format: 'jpg', quality: 0.8 })
+  expect(document.prepareExport()).toMatchObject({ mimeType: 'image/jpeg', background: '#ffffff', quality: 0.8, filename: 'art.source-theshadrr.jpg' })
+  document.setExportSettings({ format: 'webp', quality: 0 })
+  expect(document.prepareExport()).toMatchObject({ mimeType: 'image/webp', background: null, quality: 0 })
+})
+
 function memoryStorage() {
   const values = new Map<string, string>()
   return { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value) } }
 }
+
+it('rejects unsupported export formats and invalid quality without changing the document', () => {
+  const document = createEditorDocument()
+  const before = document.getSnapshot()
+  // @ts-expect-error Runtime callers can supply unsupported formats.
+  expect(() => document.setExportSettings({ format: 'gif', quality: 0.9 })).toThrow()
+  for (const quality of [-0.1, 1.1, NaN, Infinity]) expect(() => document.setExportSettings({ format: 'jpg', quality })).toThrow()
+  expect(document.getSnapshot()).toBe(before)
+  document.setExportSettings({ format: 'webp', quality: 1 })
+  expect(document.getSnapshot().exportSettings).toEqual({ format: 'webp', quality: 1 })
+})
 
 it('persists undo and redo results and every supported effect without retaining image metadata', () => {
   const storage = memoryStorage()
