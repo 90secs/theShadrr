@@ -34,9 +34,9 @@ it('persists undo and redo results and every supported effect without retaining 
   const storage = memoryStorage()
   const document = createEditorDocument(storage)
   document.importImage({ name: 'secret-file.png', format: 'png', width: 100, height: 50 })
-  for (const type of ['noise', 'halftone', 'color-map', 'mesh-gradient', 'pixel-stretch', 'gaussian-blur'] as const) document.addEffect(type)
+  for (const type of ['noise', 'halftone', 'color-map', 'mesh-gradient', 'pixel-stretch', 'gaussian-blur', 'ordered-dither', 'rgb-channel-offset'] as const) document.addEffect(type)
   document.undo()
-  expect(createEditorDocument(storage).getSnapshot().layers).toHaveLength(5)
+  expect(createEditorDocument(storage).getSnapshot().layers).toHaveLength(7)
   document.redo()
   expect(createEditorDocument(storage).getSnapshot().layers).toEqual(document.getSnapshot().layers)
   expect(storage.getItem(editorStorageKey)).not.toMatch(/secret-file|imagePixels|originalWidth|data:|blob:/)
@@ -544,5 +544,109 @@ describe('Editor Document', () => {
       view: { zoom: 1, pan: { x: 0, y: 0 } },
       exportSettings: { format: 'png', quality: 0.92 },
     })
+  })
+})
+
+it('validates both ordered dither modes and integer bounds without changing history on invalid edits', () => {
+  const document = createEditorDocument()
+  const id = document.addEffect('ordered-dither')
+  document.updateParameters(id, { mode: 'monochrome', levels: 2, size: 1 })
+  document.updateParameters(id, { mode: 'color', levels: 16, size: 16 })
+  expect(document.getSnapshot().layers[0].parameters).toEqual({ mode: 'color', levels: 16, size: 16 })
+  document.undo()
+  const before = document.getSnapshot()
+  expect(before.layers[0].parameters).toEqual({ mode: 'monochrome', levels: 2, size: 1 })
+  const invalid: Record<string, number | string | boolean>[] = [
+    { mode: 'grayscale' }, { mode: true }, { levels: 1 }, { levels: 17 }, { levels: 4.5 },
+    { levels: '4' }, { levels: NaN }, { size: 0 }, { size: 17 }, { size: 1.5 },
+    { size: '2' }, { size: Infinity }, { seed: 1 }, { mode: 'color', size: -1 },
+  ]
+  for (const parameters of invalid) {
+    expect(() => document.updateParameters(id, parameters)).toThrow(RangeError)
+    expect(document.getSnapshot()).toBe(before)
+  }
+  document.redo()
+  expect(document.getSnapshot().layers[0].parameters).toEqual({ mode: 'color', levels: 16, size: 16 })
+})
+
+it('restores ordered dither in a saved chain and resets only its parameters', () => {
+  const storage = memoryStorage()
+  const document = createEditorDocument(storage)
+  const noise = document.addEffect('noise')
+  const id = document.addEffect('ordered-dither')
+  const defaults = { mode: 'color', levels: 4, size: 2 }
+  expect(document.getSnapshot().layers[1]).toMatchObject({ id, type: 'ordered-dither', parameters: defaults, visible: true, opacity: 1, blendMode: 'normal' })
+  document.updateParameters(id, { mode: 'monochrome', levels: 8, size: 3 })
+  document.setLayerVisible(id, false)
+  document.setLayerOpacity(id, 0.4)
+  document.setLayerBlendMode(id, 'screen')
+  document.moveLayer(id, 0)
+  const restored = createEditorDocument(storage)
+  expect(restored.getSnapshot().layers).toEqual(document.getSnapshot().layers)
+  expect(restored.getSnapshot().selectedLayerId).toBe(id)
+  restored.resetLayerParameters(id)
+  expect(restored.getSnapshot().layers.map((layer) => layer.id)).toEqual([id, noise])
+  expect(restored.getSnapshot().layers[0]).toMatchObject({ parameters: defaults, visible: false, opacity: 0.4, blendMode: 'screen' })
+})
+
+describe('RGB channel offset', () => {
+  it('uses the shared layer, history, persistence and export operations', () => {
+    const storage = memoryStorage()
+    const document = createEditorDocument(storage)
+    const originalImage = { name: 'channels.png', format: 'png', width: 240, height: 160 }
+    document.importImage(originalImage)
+    const noise = document.addEffect('noise')
+    const id = document.addEffect('rgb-channel-offset')
+    const defaults = { direction: 0, distance: 12 }
+    const adjusted = { direction: 360, distance: 128 }
+    expect(document.getSnapshot()).toMatchObject({ selectedLayerId: id, layers: [
+      { id: noise },
+      { id, type: 'rgb-channel-offset', parameters: defaults, visible: true, opacity: 1, blendMode: 'normal' },
+    ] })
+    document.updateParameters(id, adjusted)
+    document.moveLayer(id, 0)
+    document.setLayerVisible(id, false)
+    document.setLayerOpacity(id, 0.4)
+    document.setLayerBlendMode(id, 'screen')
+    const configured = { id, type: 'rgb-channel-offset', parameters: adjusted, visible: false, opacity: 0.4, blendMode: 'screen' }
+    document.resetLayerParameters(id)
+    expect(document.getSnapshot().layers[0]).toEqual({ ...configured, parameters: defaults })
+    document.undo()
+    expect(document.getSnapshot().layers[0]).toEqual(configured)
+    document.redo()
+    expect(document.getSnapshot().layers[0].parameters).toEqual(defaults)
+    document.undo()
+
+    const restored = createEditorDocument(storage)
+    expect(restored.getSnapshot()).toMatchObject({
+      selectedLayerId: id, needsImageReimport: true, layers: [configured, { id: noise }],
+    })
+    restored.importImage(originalImage)
+    expect(restored.prepareExport().state.layers).toEqual(restored.getSnapshot().layers)
+    restored.removeLayer(id)
+    expect(restored.getSnapshot()).toMatchObject({ selectedLayerId: noise, layers: [{ id: noise }] })
+    restored.undo()
+    expect(restored.getSnapshot().layers[0]).toEqual(configured)
+  })
+
+  it('validates integer ranges and rejects invalid updates atomically', () => {
+    const document = createEditorDocument()
+    const id = document.addEffect('rgb-channel-offset')
+    document.updateParameters(id, { direction: 360, distance: 128 })
+    document.updateParameters(id, { direction: 0, distance: 0 })
+    const before = document.getSnapshot()
+    expect(before.layers[0].parameters).toEqual({ direction: 0, distance: 0 })
+    for (const direction of [-1, 361, 90.5, NaN, Infinity, '90']) {
+      expect(() => document.updateParameters(id, { distance: 12, direction })).toThrow(RangeError)
+      expect(document.getSnapshot()).toBe(before)
+    }
+    for (const distance of [-1, 129, 0.5, NaN, Infinity, '12']) {
+      expect(() => document.updateParameters(id, { direction: 90, distance })).toThrow(RangeError)
+      expect(document.getSnapshot()).toBe(before)
+    }
+    expect(() => document.updateParameters(id, { direction: 90, angle: 90 })).toThrow(RangeError)
+    expect(document.getSnapshot()).toBe(before)
+    document.undo()
+    expect(document.getSnapshot().layers[0].parameters).toEqual({ direction: 360, distance: 128 })
   })
 })

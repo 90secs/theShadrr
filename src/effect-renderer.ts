@@ -39,6 +39,10 @@ uniform float meshBlur;
 uniform bool stretchVertical;
 uniform float stretchDistance;
 uniform float stretchDensity;
+uniform bool ditherMonochrome;
+uniform int ditherLevels;
+uniform int ditherSize;
+uniform vec2 rgbOffset;
 
 float randomValue(uvec2 cell, uint channel) {
   uint h = cell.x * 374761393u + cell.y * 668265263u + seed * 2246822519u + channel * 3266489917u;
@@ -59,6 +63,21 @@ float blend(float b, float s) {
   if (blendMode == 6) return b == 0.0 ? 0.0 : (s >= 1.0 ? 1.0 : min(1.0, b / (1.0 - s)));
   if (blendMode == 7) return abs(b - s);
   return s;
+}
+vec4 premultipliedTexel(ivec2 pixel) {
+  vec4 color = texelFetch(source, pixel, 0);
+  return vec4(color.rgb * color.a, color.a);
+}
+vec3 offsetColor(vec2 pixel) {
+  ivec2 edge = textureSize(source, 0) - ivec2(1);
+  vec2 clamped = clamp(pixel, vec2(0.0), vec2(edge));
+  ivec2 low = ivec2(floor(clamped));
+  ivec2 high = min(low + ivec2(1), edge);
+  vec2 fraction = fract(clamped);
+  vec4 bottom = mix(premultipliedTexel(low), premultipliedTexel(ivec2(high.x, low.y)), fraction.x);
+  vec4 top = mix(premultipliedTexel(ivec2(low.x, high.y)), premultipliedTexel(high), fraction.x);
+  vec4 color = mix(bottom, top, fraction.y);
+  return color.a > 0.0 ? color.rgb / color.a : vec3(0.0);
 }
 void main() {
   vec4 base = texture(source, uv);
@@ -86,11 +105,33 @@ void main() {
     vec4 blurredColor = texture(blurred, uv);
     effected = blurredColor.rgb;
     effectAlpha = blurredColor.a;
+  } else if (effect == 8) {
+    const float bayer4x4[16] = float[16](
+      0.0, 8.0, 2.0, 10.0,
+      12.0, 4.0, 14.0, 6.0,
+      3.0, 11.0, 1.0, 9.0,
+      15.0, 7.0, 13.0, 5.0
+    );
+    // The framebuffer is image-sized. Flip its origin to anchor the tile at the top left.
+    ivec2 pixel = ivec2(gl_FragCoord.x, resolution.y - gl_FragCoord.y);
+    ivec2 cell = (pixel / ditherSize) % 4;
+    float threshold = (bayer4x4[cell.y * 4 + cell.x] + 0.5) / 16.0;
+    vec3 color = ditherMonochrome ? vec3(dot(base.rgb, vec3(0.2126, 0.7152, 0.0722))) : base.rgb;
+    float steps = float(ditherLevels - 1);
+    effected = floor(clamp(color, 0.0, 1.0) * steps + (1.0 - threshold)) / steps;
   } else if (effect == 1) {
     uvec2 cell = uvec2(floor(uv * resolution / grainSize));
     float mono = randomValue(cell, 0u);
     vec3 grain = colored ? vec3(mono, randomValue(cell, 1u), randomValue(cell, 2u)) : vec3(mono);
     effected = clamp(base.rgb + (grain - 0.5) * intensity, 0.0, 1.0);
+  } else if (effect == 9) {
+    effected = base.rgb;
+    if (any(notEqual(rgbOffset, vec2(0.0)))) {
+      // Texel centers are half-integers in fragment coordinates.
+      vec2 pixel = gl_FragCoord.xy - vec2(0.5);
+      effected.r = offsetColor(pixel - rgbOffset).r;
+      effected.b = offsetColor(pixel + rgbOffset).b;
+    }
   } else if (effect == 5) {
     // Repeat one source pixel along randomly selected image-space strips.
     // A fixed strip width keeps the pattern stable when distance changes.
@@ -240,7 +281,7 @@ export function createEffectRenderer() {
       let pass = 0
       for (const layer of state.layers) {
         if (!layer.visible || layer.opacity === 0) continue
-        if (layer.type !== 'noise' && layer.type !== 'halftone' && layer.type !== 'color-map' && layer.type !== 'mesh-gradient' && layer.type !== 'pixel-stretch' && layer.type !== 'gaussian-blur') throw new Error('此效果尚未提供。')
+        if (layer.type !== 'noise' && layer.type !== 'halftone' && layer.type !== 'color-map' && layer.type !== 'mesh-gradient' && layer.type !== 'pixel-stretch' && layer.type !== 'gaussian-blur' && layer.type !== 'ordered-dither' && layer.type !== 'rgb-channel-offset') throw new Error('此效果尚未提供。')
         if (layer.type === 'gaussian-blur') {
           gl.uniform1i(uniform('effect'), 6)
           gl.uniform1i(uniform('blurred'), 0)
@@ -260,9 +301,18 @@ export function createEffectRenderer() {
         const target = pass++ % 2
         gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffers[target])
         gl.bindTexture(gl.TEXTURE_2D, current)
-        gl.uniform1i(uniform('effect'), layer.type === 'gaussian-blur' ? 7 : layer.type === 'pixel-stretch' ? 5 : layer.type === 'mesh-gradient' ? 4 : layer.type === 'color-map' ? 3 : layer.type === 'noise' ? 1 : 2)
-        if (layer.type === 'gaussian-blur') {
+        gl.uniform1i(uniform('effect'), layer.type === 'ordered-dither' ? 8 : layer.type === 'gaussian-blur' ? 7 : layer.type === 'rgb-channel-offset' ? 9 : layer.type === 'pixel-stretch' ? 5 : layer.type === 'mesh-gradient' ? 4 : layer.type === 'color-map' ? 3 : layer.type === 'noise' ? 1 : 2)
+        if (layer.type === 'ordered-dither') {
+          gl.uniform1i(uniform('ditherMonochrome'), layer.parameters.mode === 'monochrome' ? 1 : 0)
+          gl.uniform1i(uniform('ditherLevels'), Number(layer.parameters.levels))
+          gl.uniform1i(uniform('ditherSize'), Number(layer.parameters.size))
+        } else if (layer.type === 'gaussian-blur') {
           // Radius was applied in the two sampling passes above.
+        } else if (layer.type === 'rgb-channel-offset') {
+          const radians = (Number(layer.parameters.direction) % 360) * Math.PI / 180
+          const distance = Number(layer.parameters.distance)
+          // Canvas angles increase clockwise. Framebuffer Y increases upward.
+          gl.uniform2f(uniform('rgbOffset'), Math.cos(radians) * distance, -Math.sin(radians) * distance)
         } else if (layer.type === 'pixel-stretch') {
           gl.uniform1i(uniform('stretchVertical'), layer.parameters.direction === 'vertical' ? 1 : 0)
           gl.uniform1f(uniform('stretchDistance'), Number(layer.parameters.distance))
