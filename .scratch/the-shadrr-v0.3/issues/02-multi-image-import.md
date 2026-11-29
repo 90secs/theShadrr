@@ -1,6 +1,6 @@
 # 02 · 批量导入与多图混合
 
-Status: ready-for-agent
+Status: resolved
 
 **Blocked by:** 01
 
