@@ -56,7 +56,7 @@ function Workspace({ document }: { document: EditorDocument }) {
     <div className="workspace" onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy' }} onDrop={(event) => { event.preventDefault(); void importFile(event.dataTransfer.files) }}>
       <input ref={fileInput} type="file" hidden accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" aria-label="选择本地图片" onChange={(event) => { void importFile(event.target.files); event.target.value = '' }} />
       <header className="topbar">
-        <a className="wordmark" href="/">theShadrr<span>®</span></a>
+        <a className="wordmark" href={import.meta.env.BASE_URL}>theShadrr<span>®</span></a>
         <span className="project-name">未命名实验 <span>/ 001</span></span>
         <span className="local-badge"><i />本地工作台</span>
         <div className="history-controls" role="group" aria-label="编辑历史">
