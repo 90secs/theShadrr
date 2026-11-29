@@ -1,9 +1,10 @@
-import { hasVisibleImagePixels, type EditorDocument } from './editor-document'
+import { imageExportAvailability, type EditorDocument } from './editor-document'
 import { createEffectRenderer } from './effect-renderer'
 
 /** Render a captured document at input resolution, independent of preview framing. */
 export async function encodeImageExport(plan: ReturnType<EditorDocument['prepareExport']>) {
-  if (!hasVisibleImagePixels(plan.state)) throw new Error('请重新导入原始图片后再导出。')
+  const { reason } = imageExportAvailability(plan.state)
+  if (reason) throw new Error(reason)
   const renderer = createEffectRenderer()
   try {
     const rendered = renderer.render(plan.state)

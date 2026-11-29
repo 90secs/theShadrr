@@ -3,6 +3,7 @@ import { blendModes, type BlendMode, type EditorDocument, type EffectLayer, type
 
 const blendLabels: Record<BlendMode, string> = { normal: '正常', multiply: '正片叠底', screen: '滤色', overlay: '叠加', 'soft-light': '柔光', 'hard-light': '强光', 'color-dodge': '颜色减淡', difference: '差值' }
 const effectLabel = (type: string) => type === 'ordered-dither' ? '有序抖动' : type === 'gaussian-blur' ? '高斯模糊' : type === 'rgb-channel-offset' ? 'RGB 通道偏移' : type === 'pixel-stretch' ? '像素拉伸' : type === 'mesh-gradient' ? '网格渐变' : type === 'color-map' ? '色彩映射' : type === 'halftone' ? '半调' : '噪点'
+const imageLabel = (layer: ImageLayer) => layer.image?.name ?? '原始图片'
 
 function MeshControls({ document, layer }: { document: EditorDocument; layer: EffectLayer }) {
   const [selected, setSelected] = useState(0)
@@ -35,7 +36,7 @@ function ImageThumbnail({ pixels }: Pick<ImageLayer, 'pixels'>) {
   return <canvas ref={thumbnail} className="layer-thumbnail" width={48} height={48} aria-hidden="true" />
 }
 
-export function LayerStack({ document }: { document: EditorDocument }) {
+export function LayerStack({ document, importing, onReimport }: { document: EditorDocument; importing: boolean; onReimport: (id: string) => void }) {
   const state = useSyncExternalStore(document.subscribe, document.getSnapshot)
   const [menuOpen, setMenuOpen] = useState(false)
   const [dragged, setDragged] = useState<string | null>(null)
@@ -46,7 +47,7 @@ export function LayerStack({ document }: { document: EditorDocument }) {
     {menuOpen && state.canvas && <div id="effect-menu" className="effect-menu">{(['noise', 'halftone', 'color-map', 'mesh-gradient', 'pixel-stretch', 'gaussian-blur', 'ordered-dither', 'rgb-channel-offset'] as const).map((type) => <button key={type} onClick={() => { document.addEffect(type); setMenuOpen(false) }}>{effectLabel(type)} <span>{type.replaceAll('-', ' ').toUpperCase()}</span></button>)}</div>}
     {layers.length ? <ol className="layer-list" aria-label="图层从前到后">
       {layers.map((layer, index) => {
-        const name = layer.kind === 'image' ? layer.image.name : effectLabel(layer.type)
+        const name = layer.kind === 'image' ? imageLabel(layer) : effectLabel(layer.type)
         const actionName = layer.kind === 'image' ? name : `${name}层 ${index + 1}`
         const stackIndex = layers.length - 1 - index
         return <li key={layer.id} className={`layer-row ${state.selectedLayerId === layer.id ? 'selected' : ''} ${!layer.visible ? 'hidden-layer' : ''}`}
@@ -63,6 +64,10 @@ export function LayerStack({ document }: { document: EditorDocument }) {
             <button aria-label={`下移${actionName}`} disabled={!document.canMoveLayer(layer.id, stackIndex - 1)} onClick={() => document.moveLayer(layer.id, stackIndex - 1)}>↓</button>
             <button aria-label={`删除${actionName}`} onClick={() => document.removeLayer(layer.id)}>×</button>
           </div>
+          {layer.kind === 'image' && !layer.pixels && <div className="layer-recovery">
+            <span>缺失素材</span>
+            <button disabled={importing} aria-label={`重新导入${name}（图层 ${index + 1}）`} onClick={() => onReimport(layer.id)}>重新导入</button>
+          </div>}
         </li>
       })}
     </ol> : <div className="panel-empty"><span className="layer-symbol" aria-hidden="true">▱</span><h3>{state.canvas ? '添加图层' : '从一张图片开始'}</h3><p>添加效果，探索新的纹理与配色。</p></div>}
@@ -104,11 +109,11 @@ export function EffectParameters({ document }: { document: EditorDocument }) {
     <div className="panel-heading"><h2 id="parameters-title">参数</h2><span>{layer?.kind === 'image' ? 'IMAGE' : layer?.type.replaceAll('-', ' ').toUpperCase() ?? '↗'}</span></div>
     {layer ? <div className="parameter-controls" key={layer.id}>
       <div className="parameter-heading">
-        <h3 className={layer.kind === 'image' ? 'image-name' : undefined}>{layer.kind === 'image' ? layer.image.name : effectLabel(layer.type)}</h3>
+        <h3 className={layer.kind === 'image' ? 'image-name' : undefined}>{layer.kind === 'image' ? imageLabel(layer) : effectLabel(layer.type)}</h3>
         <button className="reset-parameters" aria-label="重置本层参数" title="重置本层参数" onClick={() => document.resetLayerParameters(layer.id)}><span aria-hidden="true">↺</span></button>
       </div>
       {layer.kind === 'image' ? <>
-        <p>{layer.image.width} × {layer.image.height} px</p>
+        {layer.image && <p>{layer.image.width} × {layer.image.height} px</p>}
         <ImageTransformControls document={document} layer={layer} />
       </> : layer.type === 'ordered-dither' ? <>
         <p>用规则网纹表现有限色阶。彩色色阶按每个 RGB 通道计算，图案尺寸以图像像素计。</p>

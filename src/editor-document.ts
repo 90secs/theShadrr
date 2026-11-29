@@ -47,7 +47,8 @@ export interface ImageTransform {
 
 export interface ImageLayer extends LayerComposition {
   readonly kind: 'image'
-  readonly image: ImageMetadata
+  /** A migrated 0.2 original has no metadata until it is restored. */
+  readonly image: ImageMetadata | null
   readonly transform: ImageTransform
   readonly initialTransform: ImageTransform
   /** Session-only source pixels, shared by reference with history snapshots. */
@@ -58,10 +59,19 @@ export type Layer = EffectLayer | ImageLayer
 
 export const isImageLayer = (layer: Layer): layer is ImageLayer => layer.kind === 'image'
 export const isEffectLayer = (layer: Layer): layer is EffectLayer => layer.kind === 'effect'
-export const isVisibleImageLayer = (layer: Layer): layer is ImageLayer =>
-  isImageLayer(layer) && layer.visible && layer.opacity > 0
+const isVisibleImageSource = (layer: Layer): layer is ImageLayer & { image: ImageMetadata; pixels: HTMLCanvasElement } =>
+  isImageLayer(layer) && layer.visible && layer.opacity > 0 && layer.image !== null && layer.pixels !== null
 export const hasVisibleImagePixels = (state: EditorDocumentState) =>
-  state.layers.some((layer) => isVisibleImageLayer(layer) && layer.pixels !== null)
+  state.layers.some(isVisibleImageSource)
+
+export function imageExportAvailability(state: EditorDocumentState) {
+  if (state.layers.some((layer) => layer.kind === 'image' && layer.visible && layer.pixels === null)) {
+    return { source: null, reason: '请重新导入或隐藏缺失的图像层后再导出。', missingImages: true } as const
+  }
+  const source = state.canvas && state.layers.find(isVisibleImageSource)
+  if (!source) return { source: null, reason: '请先显示或导入图片。', missingImages: false } as const
+  return { source, reason: null, missingImages: false } as const
+}
 
 export interface CanvasSize {
   readonly width: number
@@ -74,9 +84,9 @@ export interface CanvasView {
 }
 
 const initialView: CanvasView = { zoom: 1, pan: { x: 0, y: 0 } }
+const initialExportSettings = { format: 'png', quality: 0.92 } as const
 
 export interface EditorDocumentState {
-  readonly needsImageReimport: boolean
   readonly canUndo: boolean
   readonly canRedo: boolean
   readonly canvas: CanvasSize | null
@@ -87,16 +97,23 @@ export interface EditorDocumentState {
   readonly exportSettings: { readonly format: ImageFormat; readonly quality: number }
 }
 
-export const editorStorageKey = 'theShadrr.editor.v1'
+export const editorStorageKey = 'theShadrr.editor.v2'
+const legacyStorageKey = 'theShadrr.editor.v1'
 type EditorStorage = Pick<Storage, 'getItem' | 'setItem'>
-type SavedEffectLayer = Omit<EffectLayer, 'kind'>
-type SavedDocument = Pick<EditorDocumentState, 'selectedLayerId' | 'view' | 'needsImageReimport'> & {
+type DocumentSettings = Pick<EditorDocumentState, 'canvas' | 'layers' | 'selectedLayerId' | 'view' | 'exportSettings'>
+type SavedLayer = EffectLayer | Omit<ImageLayer, 'pixels'>
+type SavedDocument = Omit<DocumentSettings, 'layers'> & {
+  version: 2
+  layers: SavedLayer[]
+}
+type LegacyDocument = Pick<DocumentSettings, 'view' | 'selectedLayerId'> & {
   version: 1
-  layers: SavedEffectLayer[]
+  needsImageReimport: boolean
+  layers: Omit<EffectLayer, 'kind'>[]
 }
 
 type ImageImportInput = { name: string; format: string; width: number; height: number }
-type PreparedImage = Pick<ImageLayer, 'image' | 'pixels'>
+type PreparedImage = { image: ImageMetadata; pixels: HTMLCanvasElement | null }
 
 /** Copy a decoded source into session-owned pixels before closing its bitmap. */
 export function prepareImageImport(input: ImageImportInput, source?: CanvasImageSource): PreparedImage {
@@ -107,7 +124,7 @@ export function prepareImageImport(input: ImageImportInput, source?: CanvasImage
     throw new Error('无法读取图片尺寸，请选择有效的图片。')
   }
   const scale = Math.min(1, 4096 / Math.max(input.width, input.height))
-  const image: ImageMetadata = { ...input, format: input.format, width: Math.max(1, Math.round(input.width * scale)), height: Math.max(1, Math.round(input.height * scale)), originalWidth: input.width, originalHeight: input.height }
+  const image: ImageMetadata = { name: input.name, format: input.format, width: Math.max(1, Math.round(input.width * scale)), height: Math.max(1, Math.round(input.height * scale)), originalWidth: input.width, originalHeight: input.height }
   if (!source) return { image, pixels: null }
   const pixels = globalThis.document.createElement('canvas')
   pixels.width = image.width
@@ -117,6 +134,85 @@ export function prepareImageImport(input: ImageImportInput, source?: CanvasImage
   context.imageSmoothingQuality = 'high'
   context.drawImage(source, 0, 0, image.width, image.height)
   return { image, pixels }
+}
+
+const validDimension = (value: number) => Number.isSafeInteger(value) && value > 0 && value <= 4096
+
+function restoreMetadata(image: ImageMetadata) {
+  const { name, format, width, height, originalWidth, originalHeight } = image
+  const { image: metadata } = prepareImageImport({ name, format, width: originalWidth, height: originalHeight })
+  if (typeof name !== 'string' || metadata.width !== width || metadata.height !== height) throw new Error('Invalid saved image metadata')
+  return metadata
+}
+
+function validatedTransform({ x, y, scale }: ImageTransform): ImageTransform {
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(scale) || scale <= 0) {
+    throw new RangeError('图像位置必须为有效数值，缩放比例须大于 0。')
+  }
+  return { x, y, scale }
+}
+
+function validatedView({ zoom, pan: { x, y } }: CanvasView): CanvasView {
+  if (!Number.isFinite(zoom) || zoom <= 0 || !Number.isFinite(x) || !Number.isFinite(y)) {
+    throw new RangeError('Canvas view requires a positive finite zoom and finite coordinates.')
+  }
+  return { zoom, pan: { x, y } }
+}
+
+function validatedExportSettings({ format, quality }: EditorDocumentState['exportSettings']) {
+  if (!['png', 'jpg', 'webp'].includes(format)) throw new RangeError('请选择 PNG、JPG 或 WebP 格式。')
+  if (!Number.isFinite(quality) || quality < 0 || quality > 1) throw new RangeError('导出质量必须在 0 到 1 之间。')
+  return { format, quality }
+}
+
+function migrateLegacyDocument(raw: string): SavedDocument {
+  const legacy = JSON.parse(raw) as LegacyDocument
+  if (legacy.version !== 1 || !Array.isArray(legacy.layers) || typeof legacy.needsImageReimport !== 'boolean') throw new Error('Invalid legacy document')
+  const { selectedLayerId, view } = legacy
+  const ids = new Set(legacy.layers.map(({ id }) => id))
+  if (selectedLayerId !== null && !ids.has(selectedLayerId)) throw new Error('Invalid legacy selection')
+  const layers: SavedLayer[] = legacy.layers.map((layer) => ({ ...layer, kind: 'effect' }))
+  if (legacy.needsImageReimport) {
+    let id = 'legacy-original'
+    while (ids.has(id)) id += '-'
+    const transform = { x: 0, y: 0, scale: 1 }
+    layers.unshift({ kind: 'image', id, image: null, transform, initialTransform: transform, visible: true, opacity: 1, blendMode: 'normal' })
+  }
+  return { version: 2, canvas: null, layers, selectedLayerId, view, exportSettings: initialExportSettings }
+}
+
+function readSavedDocument(data: SavedDocument): DocumentSettings {
+  if (data.version !== 2 || !Array.isArray(data.layers)) throw new Error('Invalid saved document')
+  const { canvas, selectedLayerId } = data
+  if (canvas !== null && (!validDimension(canvas.width) || !validDimension(canvas.height))) throw new Error('Invalid saved canvas')
+  const ids = new Set<string>()
+  const layers = data.layers.map((layer): Layer => {
+    const { id, visible, opacity, blendMode } = layer
+    if (typeof id !== 'string' || !id || ids.has(id) || typeof visible !== 'boolean' ||
+      !Number.isFinite(opacity) || opacity < 0 || opacity > 1 || !blendModes.includes(blendMode)) throw new Error('Invalid saved layer')
+    ids.add(id)
+    const composition = { id, visible, opacity, blendMode }
+    if (layer.kind === 'image') {
+      if (layer.image !== null && !canvas) throw new Error('A saved image requires a canvas')
+      return { ...composition, kind: 'image', image: layer.image === null ? null : restoreMetadata(layer.image),
+        transform: validatedTransform(layer.transform), initialTransform: validatedTransform(layer.initialTransform), pixels: null }
+    }
+    if (layer.kind !== 'effect') throw new Error('Invalid saved layer type')
+    // Use the same parameter rules as interactive edits.
+    const validator = createEditorDocument()
+    const effectId = validator.addEffect(layer.type)
+    const expected = Object.keys(defaultsFor(layer.type))
+    if (!layer.parameters || Object.keys(layer.parameters).length !== expected.length || !expected.every((key) => Object.hasOwn(layer.parameters, key))) throw new Error('Invalid saved parameters')
+    validator.updateParameters(effectId, layer.parameters)
+    return { ...composition, kind: 'effect', type: layer.type, parameters: layer.parameters }
+  })
+  if (selectedLayerId !== null && !ids.has(selectedLayerId)) throw new Error('Invalid saved selection')
+  return {
+    canvas: canvas && { width: canvas.width, height: canvas.height },
+    layers, selectedLayerId,
+    view: validatedView(data.view),
+    exportSettings: validatedExportSettings(data.exportSettings),
+  }
 }
 
 // History compares source canvases by reference and other state by value.
@@ -133,52 +229,34 @@ function sameLayerPixels(current: readonly Layer[], next: readonly Layer[]) {
 /** The shared document boundary for UI, rendering, and behavioral tests. */
 export function createEditorDocument(storage?: EditorStorage) {
   const store = createStore<EditorDocumentState>(() => ({
-    needsImageReimport: false,
     canUndo: false,
     canRedo: false,
     canvas: null,
     layers: [],
     selectedLayerId: null,
     view: initialView,
-    exportSettings: { format: 'png', quality: 0.92 },
+    exportSettings: initialExportSettings,
   }))
 
   if (storage) {
     try {
       const saved = storage.getItem(editorStorageKey)
-      if (saved) {
-        const data = JSON.parse(saved) as SavedDocument
-        if (data.version !== 1 || !Array.isArray(data.layers) || typeof data.needsImageReimport !== 'boolean') throw new Error('Invalid saved document')
-        const ids = new Set<string>()
-        const layers = data.layers.map((layer): EffectLayer => {
-          if (typeof layer.id !== 'string' || !layer.id || ids.has(layer.id) || typeof layer.visible !== 'boolean') throw new Error('Invalid saved layer')
-          ids.add(layer.id)
-          // Reuse the document's public validation rules for every effect.
-          const validator = createEditorDocument()
-          const id = validator.addEffect(layer.type)
-          const expected = Object.keys(defaultsFor(layer.type))
-          if (!layer.parameters || Object.keys(layer.parameters).length !== expected.length || !expected.every((key) => Object.hasOwn(layer.parameters, key))) throw new Error('Invalid saved parameters')
-          validator.updateParameters(id, layer.parameters)
-          validator.setLayerOpacity(id, layer.opacity)
-          validator.setLayerBlendMode(id, layer.blendMode)
-          return { ...validator.getSnapshot().layers.find(isEffectLayer)!, id: layer.id, visible: layer.visible }
-        })
-        if (data.selectedLayerId !== null && !ids.has(data.selectedLayerId)) throw new Error('Invalid saved selection')
-        const validator = createEditorDocument()
-        validator.setView(data.view)
-        store.setState({ layers, selectedLayerId: data.selectedLayerId, view: validator.getSnapshot().view, needsImageReimport: data.needsImageReimport })
+      if (saved !== null) {
+        store.setState(readSavedDocument(JSON.parse(saved) as SavedDocument))
+      } else {
+        const legacy = storage.getItem(legacyStorageKey)
+        if (legacy !== null) store.setState(readSavedDocument(migrateLegacyDocument(legacy)))
       }
     } catch { /* Local storage may be unavailable; editing still works. */ }
-    store.subscribe((state) => {
+    store.subscribe(({ canvas, layers, selectedLayerId, view, exportSettings }) => {
       try {
-        // Keep the 0.2 storage format until layered document recovery is available.
-        const effects = state.layers.filter(isEffectLayer)
         const data: SavedDocument = {
-          version: 1,
-          layers: effects.map(({ id, type, parameters, visible, opacity, blendMode }) => ({ id, type, parameters, visible, opacity, blendMode })),
-          selectedLayerId: effects.find(({ id }) => id === state.selectedLayerId)?.id ?? null,
-          view: state.view,
-          needsImageReimport: state.layers.some(isImageLayer) || state.needsImageReimport,
+          version: 2, canvas, selectedLayerId, view, exportSettings,
+          layers: layers.map((layer) => {
+            if (layer.kind === 'effect') return layer
+            const { id, image, transform, initialTransform, visible, opacity, blendMode } = layer
+            return { kind: 'image', id, image, transform, initialTransform, visible, opacity, blendMode }
+          }),
         }
         storage.setItem(editorStorageKey, JSON.stringify(data))
       } catch { /* Quota or privacy settings must not interrupt editing. */ }
@@ -231,16 +309,11 @@ export function createEditorDocument(storage?: EditorStorage) {
       const transform = { x: (canvas.width - image.width * scale) / 2, y: (canvas.height - image.height * scale) / 2, scale }
       return { id: crypto.randomUUID(), kind: 'image', image, pixels, transform, initialTransform: transform, visible: true, opacity: 1, blendMode: 'normal' }
     })
-    // The v1 adapter only retains effects and needs the original image underneath them.
-    const layers = state.needsImageReimport
-      ? [imported[0], ...state.layers, ...imported.slice(1)]
-      : [...state.layers, ...imported]
     gesture = 'idle'
     commit({
       canvas,
-      layers,
+      layers: [...state.layers, ...imported],
       selectedLayerId: imported.at(-1)!.id,
-      needsImageReimport: false,
       view: state.canvas ? state.view : initialView,
     })
     return imported.map(({ id }) => id)
@@ -252,14 +325,12 @@ export function createEditorDocument(storage?: EditorStorage) {
     beginGesture() { gesture = 'pending' },
     endGesture() { gesture = 'idle' },
     setExportSettings(exportSettings: EditorDocumentState['exportSettings']) {
-      if (!['png', 'jpg', 'webp'].includes(exportSettings.format)) throw new RangeError('请选择 PNG、JPG 或 WebP 格式。')
-      if (!Number.isFinite(exportSettings.quality) || exportSettings.quality < 0 || exportSettings.quality > 1) throw new RangeError('导出质量必须在 0 到 1 之间。')
-      commit({ exportSettings: { ...exportSettings } })
+      commit({ exportSettings: validatedExportSettings(exportSettings) })
     },
     prepareExport() {
       const state = store.getState()
-      const source = state.layers.find(isVisibleImageLayer)
-      if (!source) throw new Error('请先显示或导入图片。')
+      const { source, reason } = imageExportAvailability(state)
+      if (!source) throw new Error(reason)
       const { format, quality } = state.exportSettings
       return {
         state,
@@ -354,11 +425,7 @@ export function createEditorDocument(storage?: EditorStorage) {
     updateImageTransform(id: string, patch: Partial<ImageTransform>) {
       const layer = requireLayer(id)
       if (layer.kind !== 'image') throw new Error('请选择图像层。')
-      const { x, y, scale } = { ...layer.transform, ...patch }
-      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(scale) || scale <= 0) {
-        throw new RangeError('图像位置必须为有效数值，缩放比例须大于 0。')
-      }
-      replaceLayer({ ...layer, transform: { x, y, scale } })
+      replaceLayer({ ...layer, transform: validatedTransform({ ...layer.transform, ...patch }) })
     },
     resetLayerParameters(id: string) {
       const layer = requireLayer(id)
@@ -383,17 +450,25 @@ export function createEditorDocument(storage?: EditorStorage) {
     importImage(input: ImageImportInput, source?: CanvasImageSource) {
       return importImages([prepareImageImport(input, source)])[0]
     },
+    reimportImage(id: string, { image, pixels }: PreparedImage) {
+      const state = store.getState()
+      const index = state.layers.findIndex((layer) => layer.id === id)
+      const layer = state.layers[index]
+      if (!pixels || layer?.kind !== 'image' || layer.pixels !== null) return false
+      gesture = 'idle'
+      commit({
+        canvas: state.canvas ?? { width: image.width, height: image.height },
+        layers: state.layers.with(index, { ...layer, image, pixels }),
+      })
+      return true
+    },
     newCanvas() {
       gesture = 'idle'
-      commit({ canvas: null, layers: [], selectedLayerId: null, view: initialView, needsImageReimport: false })
+      commit({ canvas: null, layers: [], selectedLayerId: null, view: initialView })
     },
     resetView() { commit({ view: initialView }) },
     setView(view: CanvasView) {
-      if (!Number.isFinite(view.zoom) || view.zoom <= 0 ||
-        !Number.isFinite(view.pan.x) || !Number.isFinite(view.pan.y)) {
-        throw new RangeError('Canvas view requires a positive finite zoom and finite coordinates.')
-      }
-      commit({ view: { zoom: view.zoom, pan: { ...view.pan } } })
+      commit({ view: validatedView(view) })
     },
   }
 }

@@ -79,6 +79,8 @@ button:focus-visible { outline: 2px solid #183b77; outline-offset: 3px; }
 .layer-select small { margin-left: 8px; font: 10px monospace; }
 .layer-actions { display: flex; justify-content: flex-end; gap: 4px; }
 .layer-actions button { padding: 3px 8px; background: transparent; border-color: transparent; }
+.layer-recovery { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px; margin: 4px 4px 0; font-size: 11px; }
+.layer-recovery button { padding: 3px 7px; font-size: inherit; }
 .parameter-controls { padding: 2px 20px 24px; }
 .parameter-controls h3 { font-size: 17px; font-weight: 500; margin: 0 0 10px; }
 .parameter-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }

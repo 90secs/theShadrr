@@ -56,7 +56,7 @@ it('composes a batch on the first image’s canvas and undoes it as one edit', (
 
 it('keeps the canvas and effects when the image is hidden or deleted through history', () => {
   const document = createEditorDocument()
-  const imageId = document.importImage({ name: 'poster.png', format: 'png', width: 240, height: 160 })
+  const imageId = document.importImages([preparedWithPixels('poster.png', 240, 160)])[0]
   const effectId = document.addEffect('noise')
   document.selectLayer(imageId)
   document.setLayerVisible(imageId, false)
@@ -161,7 +161,7 @@ it('adds effects immediately above either selected layer type or at the top with
 it('prepares full-resolution local exports with format-specific transparency and quality', () => {
   const document = createEditorDocument()
   expect(() => document.prepareExport()).toThrow()
-  document.importImage({ name: 'art.source.png', format: 'png', width: 6000, height: 3000 })
+  document.importImages([preparedWithPixels('art.source.png', 6000, 3000)])
   document.addEffect('noise')
   document.setView({ zoom: 0.2, pan: { x: 42, y: 50 } })
   expect(document.prepareExport()).toMatchObject({ mimeType: 'image/png', background: null, quality: undefined, filename: 'art.source-theshadrr.png', state: { canvas: { width: 4096, height: 2048 }, layers: [{ kind: 'image' }, { type: 'noise' }] } })
@@ -176,6 +176,13 @@ function memoryStorage() {
   return { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value) } }
 }
 
+function preparedWithPixels(name: string, width: number, height: number) {
+  // The document holds session canvases by reference. Browser acceptance verifies their pixels.
+  const prepared = prepareImageImport({ name, format: 'png', width, height })
+  const pixels = { width: prepared.image.width, height: prepared.image.height } as HTMLCanvasElement
+  return { ...prepared, pixels }
+}
+
 it('rejects unsupported export formats and invalid quality without changing the document', () => {
   const document = createEditorDocument()
   const before = document.getSnapshot()
@@ -187,19 +194,15 @@ it('rejects unsupported export formats and invalid quality without changing the 
   expect(document.getSnapshot().exportSettings).toEqual({ format: 'webp', quality: 1 })
 })
 
-it('persists undo and redo results and every supported effect without retaining image metadata', () => {
+it('persists undo and redo results and every supported effect alongside image metadata', () => {
   const storage = memoryStorage()
   const document = createEditorDocument(storage)
   document.importImage({ name: 'secret-file.png', format: 'png', width: 100, height: 50 })
   for (const type of ['noise', 'halftone', 'color-map', 'mesh-gradient', 'pixel-stretch', 'gaussian-blur', 'ordered-dither', 'rgb-channel-offset'] as const) document.addEffect(type)
   document.undo()
-  expect(createEditorDocument(storage).getSnapshot().layers).toHaveLength(7)
+  expect(createEditorDocument(storage).getSnapshot().layers).toHaveLength(8)
   document.redo()
-  expect(createEditorDocument(storage).getSnapshot().layers).toEqual(effectLayers(document))
-  expect(storage.getItem(editorStorageKey)).not.toMatch(/secret-file|pixels|originalWidth|data:|blob:/)
-  const restored = createEditorDocument(storage)
-  restored.selectLayer(null)
-  expect(createEditorDocument(storage).getSnapshot().needsImageReimport).toBe(true)
+  expect(createEditorDocument(storage).getSnapshot().layers).toEqual(document.getSnapshot().layers)
 })
 
 it('keeps editing usable when browser storage is blocked or full', () => {
@@ -224,7 +227,8 @@ it('ignores corrupt, obsolete and invalid saved documents and allows fresh editi
     { ...valid, layers: [{ ...valid.layers[0], opacity: 2 }] },
     { ...valid, layers: [{ ...valid.layers[0], blendMode: 'unknown' }] },
     { ...valid, layers: [valid.layers[0], valid.layers[0]] },
-    { ...valid, selectedLayerId: 'missing' }, { ...valid, view: { zoom: -1, pan: { x: 0, y: 0 } } }]
+    { ...valid, selectedLayerId: 'missing' }, { ...valid, view: { zoom: -1, pan: { x: 0, y: 0 } } },
+    { ...valid, canvas: { width: 4097, height: 128 } }, { ...valid, exportSettings: { format: 'webp', quality: 2 } }]
   for (const raw of ['{broken', ...invalid.map((data) => JSON.stringify(data))]) {
     storage.setItem(editorStorageKey, raw)
     const restored = createEditorDocument(storage)
@@ -234,27 +238,133 @@ it('ignores corrupt, obsolete and invalid saved documents and allows fresh editi
   }
 })
 
-it('recovers the latest ordered effects and settings without the original image or history', () => {
+it('keeps a corrupt current document and its prior settings intact until editing starts', () => {
+  const storage = memoryStorage()
+  const legacyKey = 'theShadrr.editor.v1'
+  const legacy = JSON.stringify({
+    version: 1, needsImageReimport: true, selectedLayerId: null, layers: [],
+    view: { zoom: 1, pan: { x: 0, y: 0 } },
+  })
+  storage.setItem(legacyKey, '{broken')
+  expect(createEditorDocument(storage).getSnapshot().layers).toEqual([])
+  expect(storage.getItem(editorStorageKey)).toBeNull()
+  storage.setItem(legacyKey, legacy)
+  storage.setItem(editorStorageKey, '{broken')
+  const restored = createEditorDocument(storage)
+  expect(restored.getSnapshot().layers).toEqual([])
+  expect(storage.getItem(editorStorageKey)).toBe('{broken')
+  const image = restored.importImage({ name: 'fresh.png', format: 'png', width: 20, height: 10 })
+  expect(createEditorDocument(storage).getSnapshot().layers).toMatchObject([{ id: image }])
+  expect(storage.getItem(legacyKey)).toBe(legacy)
+})
+
+it('recovers edited layers, canvas, and preferences without session pixels or history', () => {
   const storage = memoryStorage()
   const document = createEditorDocument(storage)
-  document.importImage({ name: 'private.png', format: 'png', width: 100, height: 100 })
+  const poster = document.importImages([preparedWithPixels('private.png', 100, 100)])[0]
   const noise = document.addEffect('noise')
+  const logo = document.importImages([preparedWithPixels('private.png', 20, 10)])[0]
   const mesh = document.addEffect('mesh-gradient')
   document.updateParameters(noise, { intensity: 0.7, colored: true, seed: 42 })
-  document.setLayerVisible(noise, false)
+  document.setLayerVisible(logo, false)
   document.setLayerOpacity(noise, 0.4)
-  document.setLayerBlendMode(noise, 'screen')
+  document.setLayerBlendMode(logo, 'screen')
+  document.updateImageTransform(logo, { x: -5, y: 14, scale: 0.75 })
   document.moveLayer(mesh, 1)
-  document.selectLayer(noise)
+  document.selectLayer(logo)
   document.setView({ zoom: 2, pan: { x: 15, y: -20 } })
+  document.setExportSettings({ format: 'webp', quality: 0.55 })
   const restored = createEditorDocument(storage)
   expect(restored.getSnapshot()).toMatchObject({
-    layers: effectLayers(document), selectedLayerId: noise, view: document.getSnapshot().view,
-    canvas: null, needsImageReimport: true, canUndo: false, canRedo: false,
+    layers: [
+      { id: poster, image: { name: 'private.png', width: 100, height: 100 }, pixels: null },
+      { id: mesh },
+      { id: noise, parameters: { intensity: 0.7, colored: true, seed: 42 }, opacity: 0.4 },
+      { id: logo, image: { name: 'private.png', width: 20, height: 10 }, pixels: null, visible: false, blendMode: 'screen',
+        transform: { x: -5, y: 14, scale: 0.75 }, initialTransform: { x: 40, y: 45, scale: 1 } },
+    ],
+    selectedLayerId: logo, view: { zoom: 2, pan: { x: 15, y: -20 } },
+    canvas: { width: 100, height: 100 }, exportSettings: { format: 'webp', quality: 0.55 }, canUndo: false, canRedo: false,
   })
-  restored.importImage({ name: 'again.png', format: 'png', width: 200, height: 100 })
-  expect(effectLayers(restored)).toEqual(effectLayers(document))
-  expect(restored.getSnapshot().needsImageReimport).toBe(false)
+  expect(storage.getItem(editorStorageKey)).not.toMatch(/pixels|thumbnail|data:|blob:/)
+})
+
+it('restores a same-named layer by ID while preserving transform, composition, and selection', () => {
+  const storage = memoryStorage()
+  const document = createEditorDocument(storage)
+  const [poster, logo] = document.importImages([preparedWithPixels('same.png', 100, 100), preparedWithPixels('same.png', 20, 10)])
+  document.updateImageTransform(logo, { x: -5, y: 14, scale: 0.75 })
+  document.setLayerOpacity(logo, 0.4)
+  document.setLayerBlendMode(logo, 'screen')
+  document.selectLayer(poster)
+
+  const restored = createEditorDocument(storage)
+  const replacement = preparedWithPixels('new.png', 35, 55)
+  expect(restored.reimportImage(logo, replacement)).toBe(true)
+  expect(restored.getSnapshot()).toMatchObject({
+    canvas: { width: 100, height: 100 }, selectedLayerId: poster,
+    layers: [
+      { id: poster, image: { name: 'same.png' }, pixels: null },
+      { id: logo, image: { name: 'new.png', width: 35, height: 55 }, pixels: replacement.pixels, opacity: 0.4, blendMode: 'screen',
+        transform: { x: -5, y: 14, scale: 0.75 }, initialTransform: { x: 40, y: 45, scale: 1 } },
+    ],
+  })
+  const after = restored.getSnapshot()
+  expect(restored.reimportImage(logo, preparedWithPixels('superseded.png', 1, 1))).toBe(false)
+  expect(restored.getSnapshot()).toBe(after)
+  restored.undo()
+  expect(restored.getSnapshot().layers[1]).toMatchObject({ id: logo, image: { name: 'same.png' }, pixels: null })
+  restored.redo()
+  const appended = restored.importImages([preparedWithPixels('same.png', 15, 15)])[0]
+  expect(restored.getSnapshot().layers).toMatchObject([{ id: poster, pixels: null }, { id: logo, pixels: replacement.pixels }, { id: appended }])
+})
+
+it('migrates 0.2 processing order and keeps a stable bottom-layer target for its original', () => {
+  const storage = memoryStorage()
+  const legacyKey = 'theShadrr.editor.v1'
+  const legacy = JSON.stringify({
+    version: 1, needsImageReimport: true, selectedLayerId: 'dither',
+    view: { zoom: 1.5, pan: { x: 8, y: -6 } },
+    layers: [
+      { id: 'legacy-original', type: 'noise', parameters: { intensity: 0.75, size: 3, colored: true, seed: 23 }, visible: false, opacity: 0.8, blendMode: 'screen' },
+      { id: 'dither', type: 'ordered-dither', parameters: { mode: 'monochrome', levels: 5, size: 4 }, visible: true, opacity: 0.6, blendMode: 'normal' },
+    ],
+  })
+  storage.setItem(legacyKey, legacy)
+  const restored = createEditorDocument(storage)
+  expect(restored.getSnapshot()).toMatchObject({
+    canvas: null, selectedLayerId: 'dither', view: { zoom: 1.5, pan: { x: 8, y: -6 } },
+    layers: [
+      { kind: 'image', image: null, pixels: null, transform: { x: 0, y: 0, scale: 1 } },
+      { id: 'legacy-original', type: 'noise', parameters: { intensity: 0.75, size: 3, colored: true, seed: 23 }, visible: false, opacity: 0.8, blendMode: 'screen' },
+      { id: 'dither', type: 'ordered-dither', parameters: { mode: 'monochrome', levels: 5, size: 4 }, visible: true, opacity: 0.6, blendMode: 'normal' },
+    ],
+  })
+  const original = restored.getSnapshot().layers[0].id
+  expect(original).not.toBe('legacy-original')
+  expect(createEditorDocument(storage).getSnapshot().layers[0].id).toBe(original)
+  expect(storage.getItem(editorStorageKey)).toBeNull()
+  expect(restored.reimportImage(original, preparedWithPixels('poster.png', 180, 120))).toBe(true)
+  expect(restored.getSnapshot()).toMatchObject({
+    canvas: { width: 180, height: 120 }, selectedLayerId: 'dither', view: { zoom: 1.5, pan: { x: 8, y: -6 } },
+    layers: [{ id: original, image: { name: 'poster.png' } }, { id: 'legacy-original' }, { id: 'dither' }],
+  })
+  expect(storage.getItem(legacyKey)).toBe(legacy)
+  expect(createEditorDocument(storage).getSnapshot().layers[0]).toMatchObject({ id: original, image: { name: 'poster.png' }, pixels: null })
+})
+
+it('blocks export while any missing layer is visible, even at zero opacity', () => {
+  const storage = memoryStorage()
+  const document = createEditorDocument(storage)
+  const [poster, logo] = document.importImages([preparedWithPixels('poster.png', 100, 100), preparedWithPixels('logo.png', 20, 10)])
+  document.setLayerOpacity(logo, 0)
+  const restored = createEditorDocument(storage)
+  restored.reimportImage(poster, preparedWithPixels('poster.png', 100, 100))
+  expect(() => restored.prepareExport()).toThrow('请重新导入或隐藏缺失的图像层后再导出。')
+  restored.setLayerVisible(logo, false)
+  expect(restored.prepareExport().filename).toBe('poster-theshadrr.png')
+  restored.setLayerVisible(poster, false)
+  expect(() => restored.prepareExport()).toThrow('请先显示或导入图片。')
 })
 
 it('undoes and redoes an added layer with its stable identity and selection', () => {
@@ -692,7 +802,6 @@ describe('Editor Document', () => {
   it('opens an empty document ready for a first image', () => {
     const document = createEditorDocument()
     expect(document.getSnapshot()).toEqual({
-      needsImageReimport: false,
       canUndo: false,
       canRedo: false,
       canvas: null,
@@ -751,7 +860,7 @@ describe('RGB channel offset', () => {
     const storage = memoryStorage()
     const document = createEditorDocument(storage)
     const originalImage = { name: 'channels.png', format: 'png', width: 240, height: 160 }
-    document.importImage(originalImage)
+    const imageId = document.importImage(originalImage)
     const noise = document.addEffect('noise')
     const id = document.addEffect('rgb-channel-offset')
     const defaults = { direction: 0, distance: 12 }
@@ -777,9 +886,9 @@ describe('RGB channel offset', () => {
 
     const restored = createEditorDocument(storage)
     expect(restored.getSnapshot()).toMatchObject({
-      selectedLayerId: id, needsImageReimport: true, layers: [configured, { id: noise }],
+      selectedLayerId: id, layers: [{ id: imageId, pixels: null }, configured, { id: noise }],
     })
-    restored.importImage(originalImage)
+    restored.reimportImage(imageId, preparedWithPixels('channels.png', 240, 160))
     expect(restored.prepareExport().state.layers).toEqual(restored.getSnapshot().layers)
     restored.selectLayer(id)
     restored.removeLayer(id)

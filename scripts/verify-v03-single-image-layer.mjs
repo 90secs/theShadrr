@@ -29,6 +29,7 @@ try {
     context.fillRect(32, 28, 3, 3)
     return canvas.toDataURL().split(',')[1]
   }), 'base64')
+  const posterFile = { name: 'poster.png', mimeType: 'image/png', buffer: fixture }
 
   const button = (name) => page.getByRole('button', { name, exact: true })
   const rows = page.getByRole('list', { name: '图层从前到后' }).getByRole('listitem')
@@ -38,7 +39,7 @@ try {
   const exportToggle = button('导出图像 ↗')
   const preview = page.locator('canvas.image-preview')
   const importPoster = async () => {
-    await page.getByLabel('选择本地图片', { exact: true }).setInputFiles({ name: 'poster.png', mimeType: 'image/png', buffer: fixture })
+    await page.getByLabel('选择本地图片', { exact: true }).setInputFiles(posterFile)
     await page.getByText('poster.png · 96 × 64', { exact: true }).waitFor()
     assert.equal(await button('poster.png').getAttribute('aria-pressed'), 'true')
   }
@@ -140,21 +141,29 @@ try {
   assert.deepEqual((await exportImage('webp')).slice(-4), [0, 0, 0, 0])
 
   // Reopen a document containing settings written by 0.2.
-  await page.evaluate(() => localStorage.setItem('theShadrr.editor.v1', JSON.stringify({
-    version: 1,
-    needsImageReimport: true,
-    selectedLayerId: 'legacy-dither',
-    view: { zoom: 1, pan: { x: 0, y: 0 } },
-    layers: [
-      { id: 'legacy-noise', type: 'noise', parameters: { intensity: 0.75, size: 3, colored: true, seed: 23 }, visible: false, opacity: 0.8, blendMode: 'screen' },
-      { id: 'legacy-dither', type: 'ordered-dither', parameters: { mode: 'monochrome', levels: 5, size: 4 }, visible: true, opacity: 0.6, blendMode: 'normal' },
-    ],
-  })))
+  await page.evaluate(() => {
+    localStorage.removeItem('theShadrr.editor.v2')
+    localStorage.setItem('theShadrr.editor.v1', JSON.stringify({
+      version: 1,
+      needsImageReimport: true,
+      selectedLayerId: 'legacy-dither',
+      view: { zoom: 1, pan: { x: 0, y: 0 } },
+      layers: [
+        { id: 'legacy-noise', type: 'noise', parameters: { intensity: 0.75, size: 3, colored: true, seed: 23 }, visible: false, opacity: 0.8, blendMode: 'screen' },
+        { id: 'legacy-dither', type: 'ordered-dither', parameters: { mode: 'monochrome', levels: 5, size: 4 }, visible: true, opacity: 0.6, blendMode: 'normal' },
+      ],
+    }))
+  })
   await page.reload()
   await page.getByRole('heading', { name: '编辑设置已恢复。', exact: true }).waitFor()
   assert.equal(await page.getByRole('slider', { name: '色阶数量', exact: true }).inputValue(), '5')
-  await importPoster()
+  const chooser = page.waitForEvent('filechooser')
+  await rows.last().getByRole('button', { name: /重新导入原始图片/ }).click()
+  await (await chooser).setFiles(posterFile)
+  await page.getByText('poster.png · 96 × 64', { exact: true }).waitFor()
   assert.equal(await rows.count(), 3)
+  assert.equal(await button('poster.png').getAttribute('aria-pressed'), 'false')
+  assert.equal(await rows.first().getByRole('button', { name: /^有序抖动/, pressed: true }).count(), 1)
   assert.equal(await rows.first().getByRole('button', { name: '隐藏有序抖动层 1', exact: true }).count(), 1)
   assert.equal(await rows.nth(1).getByRole('button', { name: '显示噪点层 2', exact: true }).count(), 1)
   await rows.nth(1).locator('.layer-select').click()
