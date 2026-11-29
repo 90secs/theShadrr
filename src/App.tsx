@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { version } from '../package.json'
 import { createEditorDocument, imageExportAvailability, isImageLayer, maxImageDimension, type EditorDocument } from './editor-document'
 import { loadLocalImage } from './local-image'
 import { CanvasPreview, type PreviewStatus } from './CanvasPreview'
@@ -143,7 +144,7 @@ function Workspace({ document }: { document: EditorDocument }) {
         </section>
         <EffectParameters document={document} />
       </main>
-      <footer className="statusbar"><span role="status"><i /> {busy ? '正在本地读取并处理图片…' : previewStatus === 'processing' ? '正在本地处理效果链…' : previewStatus === 'error' ? '预览处理失败，请查看提示' : '实验室就绪'}</span><span>LOCAL IMAGE LAB <b>v0.2.0</b></span></footer>
+      <footer className="statusbar"><span role="status"><i /> {busy ? '正在本地读取并处理图片…' : previewStatus === 'processing' ? '正在本地处理效果链…' : previewStatus === 'error' ? '预览处理失败，请查看提示' : '实验室就绪'}</span><span>LOCAL IMAGE LAB <b>v{version}</b></span></footer>
     </div>
   )
 }
