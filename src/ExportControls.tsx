@@ -1,10 +1,9 @@
 import { useRef, useState, useSyncExternalStore } from 'react'
-import { imageExportAvailability, type EditorDocument, type ImageFormat } from './editor-document'
+import type { EditorDocument, ImageFormat } from './editor-document'
 import { downloadImage, encodeImageExport } from './image-export'
 
-export function ExportControls({ document, importing, noticeId }: { document: EditorDocument; importing: boolean; noticeId?: string }) {
+export function ExportControls({ document, importing, canExport, noticeId }: { document: EditorDocument; importing: boolean; canExport: boolean; noticeId?: string }) {
   const state = useSyncExternalStore(document.subscribe, document.getSnapshot)
-  const canExport = imageExportAvailability(state).source !== null
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const running = useRef(false)

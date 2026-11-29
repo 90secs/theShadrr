@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { createEditorDocument, imageExportAvailability, isImageLayer, type EditorDocument } from './editor-document'
+import { createEditorDocument, imageExportAvailability, isImageLayer, maxImageDimension, type EditorDocument } from './editor-document'
 import { loadLocalImage } from './local-image'
 import { CanvasPreview, type PreviewStatus } from './CanvasPreview'
 import { LayerStack, EffectParameters } from './EffectPanels'
@@ -73,7 +73,9 @@ function Workspace({ document }: { document: EditorDocument }) {
     enqueueImport(async (active) => {
       try {
         const image = await loadLocalImage(file)
-        if (active()) document.reimportImage(id, image)
+        if (active() && !document.reimportImage(id, image)) {
+          return [`${file.name}：目标图层已删除或无需补图。`]
+        }
         return []
       } catch (cause) {
         return [`${file.name}：${importErrorMessage(cause)}`]
@@ -112,7 +114,7 @@ function Workspace({ document }: { document: EditorDocument }) {
           <button disabled={!state.canUndo || busy} onClick={() => document.undo()}>↶ 撤销</button>
           <button disabled={!state.canRedo || busy} onClick={() => document.redo()}>↷ 重做</button>
         </div>
-        <ExportControls key={canvas ? 'canvas' : 'empty'} document={document} importing={busy} noticeId={exportNoticeId} />
+        <ExportControls key={canvas ? 'canvas' : 'empty'} document={document} importing={busy} canExport={availability.source !== null} noticeId={exportNoticeId} />
       </header>
       <main className="editor" aria-label="图像效果工作台">
         <LayerStack key={canvas ? 'canvas' : 'empty'} document={document} importing={busy} onReimport={(id) => {
@@ -123,7 +125,7 @@ function Workspace({ document }: { document: EditorDocument }) {
           <div className="canvas-toolbar"><h2 id="canvas-title">画布 <span>/ PREVIEW</span></h2><div className="view-controls"><button disabled={!canvas} onClick={() => zoom(1 / 1.25)} aria-label="缩小预览">−</button><span>{Math.round(state.view.zoom * 100)}%</span><button disabled={!canvas} onClick={() => zoom(1.25)} aria-label="放大预览">＋</button><button disabled={!canvas} onClick={() => document.resetView()}>适应画布</button></div></div>
           <div className="canvas-space" aria-busy={busy || previewStatus === 'processing'}>
             <span className="coordinate top-left" aria-hidden="true">＋</span><span className="coordinate bottom-right" aria-hidden="true">＋</span>
-            {canvas ? <CanvasPreview document={document} onStatusChange={setPreviewStatus} /> : <div className="import-guide">
+            {canvas ? <CanvasPreview document={document} importing={busy} onStatusChange={setPreviewStatus} /> : <div className="import-guide">
               <div className="artwork" aria-hidden="true"><div /><div /><div /></div>
               <span className="eyebrow">YOUR NEXT EXPERIMENT</span>
               <h1>{legacyOriginal ? '编辑设置已恢复。' : '给图像一点新想法。'}</h1>
@@ -136,7 +138,7 @@ function Workspace({ document }: { document: EditorDocument }) {
           {busy && <p className="import-message" role="status">正在本地读取并处理图片…</p>}
           {importErrors.length > 0 && <p className="import-message error" role="alert">{importErrors.join('\n')}</p>}
           {availability.missingImages && <p className="import-message" id={exportNoticeId} role="status">{availability.reason}</p>}
-          {resizedImages.length > 0 && <p className="import-message" role="status">{resizedImages.map((image) => `${image.name} 的原图 ${image.originalWidth} × ${image.originalHeight} 超过最长边 4096px，已在本地缩小为 ${image.width} × ${image.height}。`).join('\n')}{images.length === 1 && image && canvas?.width === image.width && canvas.height === image.height && '导出将基于缩小后的图片。'}</p>}
+          {resizedImages.length > 0 && <p className="import-message" role="status">{resizedImages.map((image) => `${image.name} 的原图 ${image.originalWidth} × ${image.originalHeight} 超过最长边 ${maxImageDimension}px，已在本地缩小为 ${image.width} × ${image.height}。`).join('\n')}{images.length === 1 && image && canvas?.width === image.width && canvas.height === image.height && '导出将基于缩小后的图片。'}</p>}
           <div className="canvas-footer"><span className="image-name">{image ? `${image.name} · ${dimensions}` : dimensions ?? '尚未导入图片'}</span>{canvas && <button disabled={busy} onClick={() => fileInput.current?.click()}>＋ 导入图片</button>}<span>原图与处理均留在本机</span></div>
         </section>
         <EffectParameters document={document} />

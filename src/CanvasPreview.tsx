@@ -19,7 +19,7 @@ type PreviewDrag = { id: number; x: number; y: number } & (
 
 export type PreviewStatus = 'ready' | 'processing' | 'error'
 
-export function CanvasPreview({ document, onStatusChange }: { document: EditorDocument; onStatusChange: (status: PreviewStatus) => void }) {
+export function CanvasPreview({ document, importing, onStatusChange }: { document: EditorDocument; importing: boolean; onStatusChange: (status: PreviewStatus) => void }) {
   const [error, setError] = useState('')
   const [spacePressed, setSpacePressed] = useState(false)
   const [activeDragMode, setActiveDragMode] = useState<PreviewDrag['mode'] | null>(null)
@@ -116,10 +116,11 @@ export function CanvasPreview({ document, onStatusChange }: { document: EditorDo
     schedule()
     return () => { cancelAnimationFrame(frame); unsubscribe(); observer.disconnect(); renderer.dispose(); document.endGesture(); onStatusChange('ready') }
   }, [document, onStatusChange])
-  const pointerMode = activeDragMode ?? (spacePressed ? 'pan' : selectedLayer(document.getSnapshot())?.kind === 'image' ? 'image' : undefined)
+  const pointerMode = importing ? undefined : activeDragMode ?? (spacePressed ? 'pan' : selectedLayer(document.getSnapshot())?.kind === 'image' ? 'image' : undefined)
   return <><canvas ref={canvasRef} className="image-preview" data-pointer-mode={pointerMode} data-dragging={activeDragMode !== null || undefined} tabIndex={0} aria-label="图片预览，拖动选中图像，按住空格拖动平移"
     onPointerDown={(event) => {
-      if (event.button !== 0 || drag.current) return
+      // Finishing an import records its own edit and must not interrupt a drag.
+      if (importing || event.button !== 0 || drag.current) return
       const state = document.getSnapshot()
       if (!state.canvas) return
       const start = { id: event.pointerId, x: event.clientX, y: event.clientY }

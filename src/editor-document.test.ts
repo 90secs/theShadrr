@@ -351,6 +351,16 @@ it('migrates 0.2 processing order and keeps a stable bottom-layer target for its
   })
   expect(storage.getItem(legacyKey)).toBe(legacy)
   expect(createEditorDocument(storage).getSnapshot().layers[0]).toMatchObject({ id: original, image: { name: 'poster.png' }, pixels: null })
+
+  restored.undo()
+  const appended = restored.importImages([preparedWithPixels('ordinary.png', 30, 20)])[0]
+  expect(restored.getSnapshot()).toMatchObject({
+    canvas: { width: 30, height: 20 }, layers: [{ id: original, image: null }, { id: 'legacy-original' }, { id: 'dither' }, { id: appended }],
+  })
+  expect(restored.reimportImage(original, preparedWithPixels('poster.png', 180, 120))).toBe(true)
+  expect(restored.getSnapshot()).toMatchObject({
+    canvas: { width: 30, height: 20 }, layers: [{ id: original, image: { name: 'poster.png' } }, { id: 'legacy-original' }, { id: 'dither' }, { id: appended }],
+  })
 })
 
 it('blocks export while any missing layer is visible, even at zero opacity', () => {

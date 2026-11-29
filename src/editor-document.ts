@@ -98,6 +98,7 @@ export interface EditorDocumentState {
 }
 
 export const editorStorageKey = 'theShadrr.editor.v2'
+export const maxImageDimension = 4096
 const legacyStorageKey = 'theShadrr.editor.v1'
 type EditorStorage = Pick<Storage, 'getItem' | 'setItem'>
 type DocumentSettings = Pick<EditorDocumentState, 'canvas' | 'layers' | 'selectedLayerId' | 'view' | 'exportSettings'>
@@ -123,7 +124,7 @@ export function prepareImageImport(input: ImageImportInput, source?: CanvasImage
   if (!Number.isSafeInteger(input.width) || !Number.isSafeInteger(input.height) || input.width <= 0 || input.height <= 0) {
     throw new Error('无法读取图片尺寸，请选择有效的图片。')
   }
-  const scale = Math.min(1, 4096 / Math.max(input.width, input.height))
+  const scale = Math.min(1, maxImageDimension / Math.max(input.width, input.height))
   const image: ImageMetadata = { name: input.name, format: input.format, width: Math.max(1, Math.round(input.width * scale)), height: Math.max(1, Math.round(input.height * scale)), originalWidth: input.width, originalHeight: input.height }
   if (!source) return { image, pixels: null }
   const pixels = globalThis.document.createElement('canvas')
@@ -136,7 +137,7 @@ export function prepareImageImport(input: ImageImportInput, source?: CanvasImage
   return { image, pixels }
 }
 
-const validDimension = (value: number) => Number.isSafeInteger(value) && value > 0 && value <= 4096
+const validDimension = (value: number) => Number.isSafeInteger(value) && value > 0 && value <= maxImageDimension
 
 function restoreMetadata(image: ImageMetadata) {
   const { name, format, width, height, originalWidth, originalHeight } = image
@@ -163,6 +164,51 @@ function validatedExportSettings({ format, quality }: EditorDocumentState['expor
   if (!['png', 'jpg', 'webp'].includes(format)) throw new RangeError('请选择 PNG、JPG 或 WebP 格式。')
   if (!Number.isFinite(quality) || quality < 0 || quality > 1) throw new RangeError('导出质量必须在 0 到 1 之间。')
   return { format, quality }
+}
+
+function validateEffectType(type: EffectType) {
+  if (type !== 'noise' && type !== 'halftone' && type !== 'color-map' && type !== 'mesh-gradient' && type !== 'pixel-stretch' && type !== 'gaussian-blur' && type !== 'ordered-dither' && type !== 'rgb-channel-offset') throw new Error('此效果尚未提供。')
+}
+
+function validateEffectParameters(type: EffectType, parameters: EffectLayer['parameters']) {
+  for (const [key, value] of Object.entries(parameters)) {
+    const valid = type === 'ordered-dither' ? (
+      key === 'mode' ? value === 'color' || value === 'monochrome'
+        : typeof value === 'number' && Number.isInteger(value) && value <= 16 && (
+          key === 'levels' ? value >= 2 : key === 'size' && value >= 1)
+    ) : type === 'gaussian-blur' ? (
+      key === 'radius' && typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 64
+    ) : type === 'rgb-channel-offset' ? (
+      typeof value === 'number' && Number.isInteger(value) && value >= 0 &&
+      ((key === 'direction' && value <= 360) || (key === 'distance' && value <= 128))
+    ) : type === 'pixel-stretch' ? (
+      key === 'direction' ? value === 'horizontal' || value === 'vertical'
+        : typeof value === 'number' && Number.isFinite(value) && (
+          key === 'distance' ? Number.isInteger(value) && value >= 0 && value <= 4096
+            : key === 'density' ? value >= 0 && value <= 1
+              : key === 'seed' && Number.isInteger(value) && value >= 0 && value <= 999999)
+    ) : type === 'mesh-gradient' ? (
+      key === 'blur' ? typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
+        : key === 'points' && Array.isArray(value) && value.length >= 2 && value.length <= 5 && Array.from(value).every((point) =>
+          point && typeof point.color === 'string' && /^#[0-9a-f]{6}$/i.test(point.color) &&
+          ['x', 'y'].every((axis) => typeof point[axis] === 'number' && Number.isFinite(point[axis]) && point[axis] >= 0 && point[axis] <= 1) &&
+          Object.keys(point).every((key) => ['x', 'y', 'color'].includes(key)))
+    ) : type === 'color-map' ? (
+      key === 'intensity' ? typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
+        : ['shadows', 'midtones', 'highlights'].includes(key) && typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value)
+    ) : type === 'halftone' ? (
+      key === 'shape' ? value === 'circle' || value === 'square' || value === 'diamond'
+        : typeof value === 'number' && Number.isFinite(value) && (
+          key === 'size' ? Number.isInteger(value) && value >= 2 && value <= 64
+            : key === 'angle' ? value >= 0 && value <= 180
+              : key === 'contrast' && value >= 0 && value <= 3)
+    ) : key === 'colored' ? typeof value === 'boolean'
+      : typeof value === 'number' && Number.isFinite(value) && (
+        key === 'intensity' ? value >= 0 && value <= 1
+          : key === 'size' ? Number.isInteger(value) && value >= 1 && value <= 32
+            : key === 'seed' && Number.isInteger(value) && value >= 0 && value <= 999999)
+    if (!valid) throw new RangeError(type === 'ordered-dither' ? '无效的有序抖动参数。' : type === 'gaussian-blur' ? '模糊半径必须在 0 到 64 像素之间。' : type === 'rgb-channel-offset' ? 'RGB 通道偏移的方向须为 0 到 360 的整数，距离须为 0 到 128 的整数。' : type === 'pixel-stretch' ? '无效的像素拉伸参数。' : type === 'mesh-gradient' ? '网格渐变需要 2 至 5 个有效颜色点，位置与模糊度在 0 到 1 之间。' : type === 'color-map' ? '无效的色彩映射参数。' : type === 'halftone' ? '无效的半调参数。' : '无效的噪点参数。')
+  }
 }
 
 function migrateLegacyDocument(raw: string): SavedDocument {
@@ -199,11 +245,10 @@ function readSavedDocument(data: SavedDocument): DocumentSettings {
     }
     if (layer.kind !== 'effect') throw new Error('Invalid saved layer type')
     // Use the same parameter rules as interactive edits.
-    const validator = createEditorDocument()
-    const effectId = validator.addEffect(layer.type)
+    validateEffectType(layer.type)
     const expected = Object.keys(defaultsFor(layer.type))
     if (!layer.parameters || Object.keys(layer.parameters).length !== expected.length || !expected.every((key) => Object.hasOwn(layer.parameters, key))) throw new Error('Invalid saved parameters')
-    validator.updateParameters(effectId, layer.parameters)
+    validateEffectParameters(layer.type, layer.parameters)
     return { ...composition, kind: 'effect', type: layer.type, parameters: layer.parameters }
   })
   if (selectedLayerId !== null && !ids.has(selectedLayerId)) throw new Error('Invalid saved selection')
@@ -355,7 +400,7 @@ export function createEditorDocument(storage?: EditorStorage) {
       store.setState({ ...next, canUndo: true, canRedo: future.length > 0 })
     },
     addEffect(type: EffectType) {
-      if (type !== 'noise' && type !== 'halftone' && type !== 'color-map' && type !== 'mesh-gradient' && type !== 'pixel-stretch' && type !== 'gaussian-blur' && type !== 'ordered-dither' && type !== 'rgb-channel-offset') throw new Error('此效果尚未提供。')
+      validateEffectType(type)
       const id = crypto.randomUUID()
       const layer: EffectLayer = { id, kind: 'effect', type, parameters: defaultsFor(type), visible: true, opacity: 1, blendMode: 'normal' }
       commit(({ layers, selectedLayerId }) => {
@@ -382,44 +427,7 @@ export function createEditorDocument(storage?: EditorStorage) {
     setLayerVisible(id: string, visible: boolean) { replaceLayer({ ...requireLayer(id), visible }) },
     updateParameters(id: string, parameters: Readonly<Record<string, ParameterValue>>) {
       const layer = requireEffect(id)
-      for (const [key, value] of Object.entries(parameters)) {
-        const valid = layer.type === 'ordered-dither' ? (
-          key === 'mode' ? value === 'color' || value === 'monochrome'
-            : typeof value === 'number' && Number.isInteger(value) && value <= 16 && (
-              key === 'levels' ? value >= 2 : key === 'size' && value >= 1)
-        ) : layer.type === 'gaussian-blur' ? (
-          key === 'radius' && typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 64
-        ) : layer.type === 'rgb-channel-offset' ? (
-          typeof value === 'number' && Number.isInteger(value) && value >= 0 &&
-          ((key === 'direction' && value <= 360) || (key === 'distance' && value <= 128))
-        ) : layer.type === 'pixel-stretch' ? (
-          key === 'direction' ? value === 'horizontal' || value === 'vertical'
-            : typeof value === 'number' && Number.isFinite(value) && (
-              key === 'distance' ? Number.isInteger(value) && value >= 0 && value <= 4096
-                : key === 'density' ? value >= 0 && value <= 1
-                  : key === 'seed' && Number.isInteger(value) && value >= 0 && value <= 999999)
-        ) : layer.type === 'mesh-gradient' ? (
-          key === 'blur' ? typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
-            : key === 'points' && Array.isArray(value) && value.length >= 2 && value.length <= 5 && Array.from(value).every((point) =>
-              point && typeof point.color === 'string' && /^#[0-9a-f]{6}$/i.test(point.color) &&
-              ['x', 'y'].every((axis) => typeof point[axis] === 'number' && Number.isFinite(point[axis]) && point[axis] >= 0 && point[axis] <= 1) &&
-              Object.keys(point).every((key) => ['x', 'y', 'color'].includes(key)))
-        ) : layer.type === 'color-map' ? (
-          key === 'intensity' ? typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
-            : ['shadows', 'midtones', 'highlights'].includes(key) && typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value)
-        ) : layer.type === 'halftone' ? (
-          key === 'shape' ? value === 'circle' || value === 'square' || value === 'diamond'
-            : typeof value === 'number' && Number.isFinite(value) && (
-              key === 'size' ? Number.isInteger(value) && value >= 2 && value <= 64
-                : key === 'angle' ? value >= 0 && value <= 180
-                  : key === 'contrast' && value >= 0 && value <= 3)
-        ) : key === 'colored' ? typeof value === 'boolean'
-          : typeof value === 'number' && Number.isFinite(value) && (
-            key === 'intensity' ? value >= 0 && value <= 1
-              : key === 'size' ? Number.isInteger(value) && value >= 1 && value <= 32
-                : key === 'seed' && Number.isInteger(value) && value >= 0 && value <= 999999)
-        if (!valid) throw new RangeError(layer.type === 'ordered-dither' ? '无效的有序抖动参数。' : layer.type === 'gaussian-blur' ? '模糊半径必须在 0 到 64 像素之间。' : layer.type === 'rgb-channel-offset' ? 'RGB 通道偏移的方向须为 0 到 360 的整数，距离须为 0 到 128 的整数。' : layer.type === 'pixel-stretch' ? '无效的像素拉伸参数。' : layer.type === 'mesh-gradient' ? '网格渐变需要 2 至 5 个有效颜色点，位置与模糊度在 0 到 1 之间。' : layer.type === 'color-map' ? '无效的色彩映射参数。' : layer.type === 'halftone' ? '无效的半调参数。' : '无效的噪点参数。')
-      }
+      validateEffectParameters(layer.type, parameters)
       replaceLayer({ ...layer, parameters: { ...layer.parameters, ...structuredClone(parameters) } })
     },
     updateImageTransform(id: string, patch: Partial<ImageTransform>) {

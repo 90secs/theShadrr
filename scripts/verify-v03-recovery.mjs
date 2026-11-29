@@ -135,6 +135,15 @@ try {
   assert.deepEqual(replaced.size, [96, 64])
   assert.deepEqual(replaced.colors[0], [58, 182, 94, 255])
   assert.notDeepEqual(replaced.colors[1], [58, 182, 94, 255])
+
+  await page.reload()
+  const staleChooser = page.waitForEvent('filechooser')
+  await restore(top).click()
+  await top.getByRole('button', { name: '删除replacement.png', exact: true }).click()
+  await (await staleChooser).setFiles(replacement)
+  await page.getByRole('alert').getByText('replacement.png：目标图层已删除或无需补图。', { exact: true }).waitFor()
+  assert.equal(await rows.count(), 2)
+  assert.equal(await restore(bottom).count(), 1)
   assert.deepEqual(errors, [])
   console.log('PASS: reload, same-name layer choosers, failed restore, partial preview/export, exact recovered PNG, and different-size restoration on a fixed canvas.')
 } finally {
