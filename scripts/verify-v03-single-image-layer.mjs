@@ -169,7 +169,21 @@ try {
   await rows.nth(1).locator('.layer-select').click()
   assert.equal(await page.getByRole('slider', { name: '强度', exact: true }).inputValue(), '0.75')
   assert.equal(await page.getByLabel('混合模式', { exact: true }).inputValue(), 'screen')
-  assert.notDeepEqual(await exportImage(), original)
+  // Reference pixels from the same poster and settings exported by the 0.2 build at 30b8784.
+  const samples = [[1, 1], [25, 17], [33, 29], [85, 21]]
+  const legacyColors = [[128, 128, 128, 255], [157, 116, 92, 255], [255, 255, 255, 255], [0, 0, 0, 0]]
+  const migrated = await exportImage()
+  assert.deepEqual(samples.map(([x, y]) => {
+    const offset = (y * 96 + x) * 4
+    return migrated.slice(offset, offset + 4)
+  }), legacyColors, 'migrated PNG matches the 0.2 reference pixels')
+  await waitForPreviewAlpha(255)
+  assert.deepEqual(await preview.evaluate((canvas, samples) => {
+    const context = canvas.getContext('2d')
+    const left = Math.floor((canvas.width - 96) / 2)
+    const top = Math.floor((canvas.height - 64) / 2)
+    return samples.map(([x, y]) => [...context.getImageData(left + x, top + y, 1, 1).data])
+  }, samples), legacyColors, 'migrated preview matches the 0.2 reference pixels')
   assert.equal(await page.getByRole('alert').count(), 0)
   assert.deepEqual(errors, [])
   console.log('PASS: image thumbnail and selection, all eight effects, fixed-size PNG/JPG/WebP, hide and delete with undo/redo, fixed canvas, and 0.2 settings recovery.')

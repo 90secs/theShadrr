@@ -68,6 +68,8 @@ try {
     await restore(row).click()
     await (await chooser).setFiles(file)
   }
+  const preview = page.locator('canvas.image-preview')
+  const previewPng = () => preview.evaluate((canvas) => canvas.toDataURL())
   const waitForRenderedCenter = () => page.waitForFunction(() => {
     const canvas = document.querySelector('canvas.image-preview')
     return canvas?.getContext('2d').getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data[3] === 255
@@ -84,6 +86,7 @@ try {
   await top.getByRole('button', { name: 'same.png', exact: true }).click()
   await button('放大预览').click()
   const original = await download()
+  const originalPreview = await previewPng()
   const partialColor = await exportPixels(original, [[5, 8]])
   assert.deepEqual((await exportPixels(original, [[7, 8]])).colors, [[208, 64, 64, 255]])
 
@@ -107,6 +110,7 @@ try {
   await reimport(bottom, poster)
   await restore(bottom).waitFor({ state: 'detached' })
   await waitForRenderedCenter()
+  assert.notEqual(await previewPng(), originalPreview, 'a missing visible logo changes the preview')
   assert.equal(await restore(top).count(), 1)
   assert.equal(await exportToggle.isDisabled(), true)
   await top.getByRole('button', { name: '隐藏same.png', exact: true }).click()
@@ -117,6 +121,7 @@ try {
   await reimport(top, logo)
   await restore(top).waitFor({ state: 'detached' })
   assert.deepEqual(await download(), original)
+  assert.equal(await previewPng(), originalPreview, 'fully restored preview matches the original at the saved zoom')
 
   await page.getByRole('slider', { name: '不透明度', exact: true }).fill('0')
   await page.reload()
@@ -145,7 +150,7 @@ try {
   assert.equal(await rows.count(), 2)
   assert.equal(await restore(bottom).count(), 1)
   assert.deepEqual(errors, [])
-  console.log('PASS: reload, same-name layer choosers, failed restore, partial preview/export, exact recovered PNG, and different-size restoration on a fixed canvas.')
+  console.log('PASS: reload, same-name layer choosers, failed restore, partial preview/export, exact recovered preview and PNG, and different-size restoration on a fixed canvas.')
 } finally {
   await browser.close()
 }
