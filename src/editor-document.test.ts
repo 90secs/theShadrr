@@ -3,6 +3,34 @@ import { createEditorDocument, editorStorageKey, isEffectLayer, isImageLayer, pr
 
 const effectLayers = (document: EditorDocument) => document.getSnapshot().layers.filter(isEffectLayer)
 
+it('undoes an image drag in one step and resets the image to its initial fit without changing composition or order', () => {
+  const document = createEditorDocument()
+  const poster = document.importImage({ name: 'poster.png', format: 'png', width: 240, height: 160 })
+  const logo = document.importImage({ name: 'logo.png', format: 'png', width: 480, height: 160 })
+  document.moveLayer(logo, 0)
+  document.setLayerVisible(logo, false)
+  document.setLayerOpacity(logo, 0.4)
+  document.setLayerBlendMode(logo, 'screen')
+  document.updateImageTransform(logo, { scale: 0.75 })
+
+  document.beginGesture()
+  document.updateImageTransform(logo, { x: -12 })
+  document.updateImageTransform(logo, { x: -18.5, y: 34 })
+  document.endGesture()
+  expect(document.getSnapshot().layers[0]).toMatchObject({ transform: { x: -18.5, y: 34, scale: 0.75 } })
+  document.undo()
+  expect(document.getSnapshot().layers[0]).toMatchObject({ transform: { x: 0, y: 40, scale: 0.75 } })
+  document.redo()
+
+  document.resetLayerParameters(logo)
+  expect(document.getSnapshot().layers).toMatchObject([
+    { id: logo, visible: false, opacity: 0.4, blendMode: 'screen', transform: { x: 0, y: 40, scale: 0.5 } },
+    { id: poster },
+  ])
+  document.undo()
+  expect(document.getSnapshot().layers[0]).toMatchObject({ transform: { x: -18.5, y: 34, scale: 0.75 } })
+})
+
 it('composes a batch on the first image’s canvas and undoes it as one edit', () => {
   const document = createEditorDocument()
   const [poster, texture, logo] = document.importImages([
@@ -57,6 +85,22 @@ it('keeps the canvas and effects when the image is hidden or deleted through his
     canvas: { width: 240, height: 160 },
     layers: [{ id: effectId }, { kind: 'image', image: { name: 'replacement.jpg' } }],
   })
+})
+
+it('starts a new canvas as one edit and lets the next import establish its dimensions', () => {
+  const document = createEditorDocument()
+  const poster = document.importImage({ name: 'poster.png', format: 'png', width: 240, height: 160 })
+  const noise = document.addEffect('noise')
+  const view = { zoom: 2, pan: { x: 16, y: -8 } }
+  document.setView(view)
+
+  document.newCanvas()
+  expect(document.getSnapshot()).toMatchObject({ canvas: null, layers: [], selectedLayerId: null, view: { zoom: 1, pan: { x: 0, y: 0 } } })
+  document.undo()
+  expect(document.getSnapshot()).toMatchObject({ canvas: { width: 240, height: 160 }, layers: [{ id: poster }, { id: noise }], selectedLayerId: noise, view })
+  document.redo()
+  const replacement = document.importImage({ name: 'replacement.jpg', format: 'jpg', width: 320, height: 80 })
+  expect(document.getSnapshot()).toMatchObject({ canvas: { width: 320, height: 80 }, layers: [{ id: replacement }], selectedLayerId: replacement })
 })
 
 it('preserves existing edits, view, and history when appending images or committing an empty batch', () => {

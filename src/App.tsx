@@ -72,6 +72,8 @@ function Workspace({ document }: { document: EditorDocument }) {
         <a className="wordmark" href={import.meta.env.BASE_URL}>theShadrr<span>®</span></a>
         <span className="project-name">未命名实验 <span>/ 001</span></span>
         <span className="local-badge"><i />本地工作台</span>
+        <button disabled={busy || (!canvas && !state.layers.length && !state.needsImageReimport)}
+          onClick={() => { document.newCanvas(); setImportErrors([]) }}>新建画布</button>
         <div className="history-controls" role="group" aria-label="编辑历史">
           <button disabled={!state.canUndo || busy} onClick={() => document.undo()}>↶ 撤销</button>
           <button disabled={!state.canRedo || busy} onClick={() => document.redo()}>↷ 重做</button>
@@ -79,7 +81,7 @@ function Workspace({ document }: { document: EditorDocument }) {
         <ExportControls document={document} importing={busy} />
       </header>
       <main className="editor" aria-label="图像效果工作台">
-        <LayerStack document={document} />
+        <LayerStack key={canvas ? 'canvas' : 'empty'} document={document} />
         <section className="canvas-panel" aria-labelledby="canvas-title">
           <div className="canvas-toolbar"><h2 id="canvas-title">画布 <span>/ PREVIEW</span></h2><div className="view-controls"><button disabled={!canvas} onClick={() => zoom(1 / 1.25)} aria-label="缩小预览">−</button><span>{Math.round(state.view.zoom * 100)}%</span><button disabled={!canvas} onClick={() => zoom(1.25)} aria-label="放大预览">＋</button><button disabled={!canvas} onClick={() => document.setView({ zoom: 1, pan: { x: 0, y: 0 } })}>适应画布</button></div></div>
           <div className="canvas-space" aria-busy={busy || previewStatus === 'processing'}>

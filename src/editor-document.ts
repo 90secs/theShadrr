@@ -73,6 +73,8 @@ export interface CanvasView {
   readonly pan: { readonly x: number; readonly y: number }
 }
 
+const initialView: CanvasView = { zoom: 1, pan: { x: 0, y: 0 } }
+
 export interface EditorDocumentState {
   readonly needsImageReimport: boolean
   readonly canUndo: boolean
@@ -137,7 +139,7 @@ export function createEditorDocument(storage?: EditorStorage) {
     canvas: null,
     layers: [],
     selectedLayerId: null,
-    view: { zoom: 1, pan: { x: 0, y: 0 } },
+    view: initialView,
     exportSettings: { format: 'png', quality: 0.92 },
   }))
 
@@ -239,7 +241,7 @@ export function createEditorDocument(storage?: EditorStorage) {
       layers,
       selectedLayerId: imported.at(-1)!.id,
       needsImageReimport: false,
-      view: state.canvas ? state.view : { zoom: 1, pan: { x: 0, y: 0 } },
+      view: state.canvas ? state.view : initialView,
     })
     return imported.map(({ id }) => id)
   }
@@ -349,9 +351,18 @@ export function createEditorDocument(storage?: EditorStorage) {
       }
       replaceLayer({ ...layer, parameters: { ...layer.parameters, ...structuredClone(parameters) } })
     },
+    updateImageTransform(id: string, patch: Partial<ImageTransform>) {
+      const layer = requireLayer(id)
+      if (layer.kind !== 'image') throw new Error('请选择图像层。')
+      const { x, y, scale } = { ...layer.transform, ...patch }
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(scale) || scale <= 0) {
+        throw new RangeError('图像位置必须为有效数值，缩放比例须大于 0。')
+      }
+      replaceLayer({ ...layer, transform: { x, y, scale } })
+    },
     resetLayerParameters(id: string) {
-      const layer = requireEffect(id)
-      replaceLayer({ ...layer, parameters: defaultsFor(layer.type) })
+      const layer = requireLayer(id)
+      replaceLayer(layer.kind === 'image' ? { ...layer, transform: layer.initialTransform } : { ...layer, parameters: defaultsFor(layer.type) })
     },
     setLayerOpacity(id: string, opacity: number) {
       if (!Number.isFinite(opacity) || opacity < 0 || opacity > 1) throw new RangeError('不透明度必须在 0 到 1 之间。')
@@ -371,6 +382,10 @@ export function createEditorDocument(storage?: EditorStorage) {
     importImages,
     importImage(input: ImageImportInput, source?: CanvasImageSource) {
       return importImages([prepareImageImport(input, source)])[0]
+    },
+    newCanvas() {
+      gesture = 'idle'
+      commit({ canvas: null, layers: [], selectedLayerId: null, view: initialView, needsImageReimport: false })
     },
     setView(view: CanvasView) {
       if (!Number.isFinite(view.zoom) || view.zoom <= 0 ||

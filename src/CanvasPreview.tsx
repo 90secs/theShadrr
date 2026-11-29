@@ -1,24 +1,52 @@
 import { useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { hasVisibleImagePixels, type CanvasSize, type CanvasView, type EditorDocument, type EditorDocumentState, type EffectLayer, type MeshPoint } from './editor-document'
+import { hasVisibleImagePixels, type CanvasSize, type CanvasView, type EditorDocument, type EditorDocumentState, type Layer, type MeshPoint } from './editor-document'
 import { createEffectRenderer } from './effect-renderer'
 
 function canvasRect(size: CanvasSize, view: CanvasView, width: number, height: number) {
   const fit = Math.min((width - 48) / size.width, (height - 48) / size.height, 1)
   const scale = Math.max(0.001, fit) * view.zoom
   const w = size.width * scale, h = size.height * scale
-  return { x: (width - w) / 2 + view.pan.x, y: (height - h) / 2 + view.pan.y, w, h }
+  return { x: (width - w) / 2 + view.pan.x, y: (height - h) / 2 + view.pan.y, w, h, scale }
 }
-const selectedMesh = (state: EditorDocumentState) => state.layers.find((layer): layer is EffectLayer =>
-  layer.kind === 'effect' && layer.id === state.selectedLayerId && layer.type === 'mesh-gradient' && layer.visible)
+const selectedLayer = (state: EditorDocumentState) => state.layers.find(({ id }) => id === state.selectedLayerId)
+const meshLayer = (layer: Layer | undefined) =>
+  layer?.kind === 'effect' && layer.type === 'mesh-gradient' && layer.visible ? layer : undefined
+
+type PreviewDrag = { id: number; x: number; y: number } & (
+  { mode: 'pan' } | { mode: 'image'; layerId: string } | { mode: 'mesh'; layerId: string; point: number }
+)
 
 export type PreviewStatus = 'ready' | 'processing' | 'error'
 
 export function CanvasPreview({ document, onStatusChange }: { document: EditorDocument; onStatusChange: (status: PreviewStatus) => void }) {
   const [error, setError] = useState('')
+  const [spacePressed, setSpacePressed] = useState(false)
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  const drag = useRef<{ id: number; x: number; y: number; layerId?: string; point?: number } | null>(null)
+  const spaceHeld = useRef(false)
+  const drag = useRef<PreviewDrag | null>(null)
   const endDrag = () => { drag.current = null; document.endGesture() }
+  useEffect(() => {
+    const releaseSpace = () => { spaceHeld.current = false; setSpacePressed(false) }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.code !== 'Space' || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return
+      spaceHeld.current = true
+      setSpacePressed(true)
+      const { target } = event
+      const onControl = target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select, button, [role="button"]'))
+      // Preserve Space on a focused control. A canvas pointerdown takes focus if a drag starts.
+      if (!onControl) event.preventDefault()
+    }
+    const onKeyUp = (event: KeyboardEvent) => { if (event.code === 'Space') releaseSpace() }
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', releaseSpace)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', releaseSpace)
+    }
+  }, [])
   useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas) return
@@ -48,7 +76,7 @@ export function CanvasPreview({ document, onStatusChange }: { document: EditorDo
           context.strokeStyle = '#a5af9e'
           context.strokeRect(rect.x, rect.y, rect.w, rect.h)
         }
-        const mesh = visibleImage && selectedMesh(state)
+        const mesh = visibleImage && meshLayer(selectedLayer(state))
         if (mesh) (mesh.parameters.points as readonly MeshPoint[]).forEach((point, index) => {
           const x = rect.x + point.x * rect.w, y = rect.y + point.y * rect.h
           context.beginPath(); context.arc(x, y, 13, 0, Math.PI * 2)
@@ -83,38 +111,56 @@ export function CanvasPreview({ document, onStatusChange }: { document: EditorDo
     schedule()
     return () => { cancelAnimationFrame(frame); unsubscribe(); observer.disconnect(); renderer.dispose(); document.endGesture(); onStatusChange('ready') }
   }, [document, onStatusChange])
-  return <><canvas ref={canvasRef} className="image-preview" aria-label="图片预览；拖动平移，使用上方按钮缩放"
+  const cursor = spacePressed ? 'pan-mode' : selectedLayer(document.getSnapshot())?.kind === 'image' ? 'image-mode' : ''
+  return <><canvas ref={canvasRef} className={`image-preview ${cursor}`} tabIndex={0} aria-label="图片预览，拖动选中图像，按住空格拖动平移"
     onPointerDown={(event) => {
       if (event.button !== 0 || drag.current) return
-      document.beginGesture()
-      drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY }
       const state = document.getSnapshot()
-      const mesh = selectedMesh(state)
-      if (state.canvas && hasVisibleImagePixels(state) && mesh) {
+      if (!state.canvas) return
+      const start = { id: event.pointerId, x: event.clientX, y: event.clientY }
+      const layer = selectedLayer(state)
+      if (spaceHeld.current) {
+        drag.current = { ...start, mode: 'pan' }
+      } else if (layer?.kind === 'image') {
+        drag.current = { ...start, mode: 'image', layerId: layer.id }
+      } else {
+        const mesh = meshLayer(layer)
+        if (!mesh || !hasVisibleImagePixels(state)) return
         const bounds = event.currentTarget.getBoundingClientRect()
         const rect = canvasRect(state.canvas, state.view, bounds.width, bounds.height)
         const points = mesh.parameters.points as readonly MeshPoint[]
         const point = points.findLastIndex((point) => Math.hypot(event.clientX - bounds.left - rect.x - point.x * rect.w, event.clientY - bounds.top - rect.y - point.y * rect.h) <= 16)
-        if (point >= 0) drag.current = { ...drag.current, layerId: mesh.id, point }
+        if (point < 0) return
+        drag.current = { ...start, mode: 'mesh', layerId: mesh.id, point }
       }
+      event.currentTarget.focus({ preventScroll: true })
+      document.beginGesture()
       event.currentTarget.setPointerCapture(event.pointerId)
     }}
     onPointerMove={(event) => {
       const previous = drag.current
       if (!previous || previous.id !== event.pointerId) return
-      if (previous.layerId && previous.point !== undefined) {
-        const state = document.getSnapshot()
-        const mesh = selectedMesh(state)
-        if (!state.canvas || !hasVisibleImagePixels(state) || mesh?.id !== previous.layerId) { endDrag(); return }
-        const bounds = event.currentTarget.getBoundingClientRect()
-        const rect = canvasRect(state.canvas, state.view, bounds.width, bounds.height)
-        const clamp = (value: number) => Math.max(0, Math.min(1, value))
-        document.updateParameters(mesh.id, { points: (mesh.parameters.points as readonly MeshPoint[]).map((point, i) => i === previous.point ? { ...point, x: clamp((event.clientX - bounds.left - rect.x) / rect.w), y: clamp((event.clientY - bounds.top - rect.y) / rect.h) } : point) })
+      const state = document.getSnapshot()
+      const { view } = state
+      const dx = event.clientX - previous.x, dy = event.clientY - previous.y
+      drag.current = { ...previous, x: event.clientX, y: event.clientY }
+      if (previous.mode === 'pan') {
+        document.setView({ ...view, pan: { x: view.pan.x + dx, y: view.pan.y + dy } })
         return
       }
-      const view = document.getSnapshot().view
-      document.setView({ ...view, pan: { x: view.pan.x + event.clientX - previous.x, y: view.pan.y + event.clientY - previous.y } })
-      drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY }
+      if (!state.canvas || state.selectedLayerId !== previous.layerId) { endDrag(); return }
+      const bounds = event.currentTarget.getBoundingClientRect()
+      const rect = canvasRect(state.canvas, view, bounds.width, bounds.height)
+      const layer = selectedLayer(state)
+      if (previous.mode === 'image') {
+        if (layer?.kind !== 'image') { endDrag(); return }
+        document.updateImageTransform(layer.id, { x: layer.transform.x + dx / rect.scale, y: layer.transform.y + dy / rect.scale })
+        return
+      }
+      const mesh = meshLayer(layer)
+      if (!mesh || !hasVisibleImagePixels(state)) { endDrag(); return }
+      const clamp = (value: number) => Math.max(0, Math.min(1, value))
+      document.updateParameters(mesh.id, { points: (mesh.parameters.points as readonly MeshPoint[]).map((point, i) => i === previous.point ? { ...point, x: clamp((event.clientX - bounds.left - rect.x) / rect.w), y: clamp((event.clientY - bounds.top - rect.y) / rect.h) } : point) })
     }}
     onPointerUp={(event) => { if (drag.current?.id === event.pointerId) endDrag() }}
     onPointerCancel={(event) => { if (drag.current?.id === event.pointerId) endDrag() }}

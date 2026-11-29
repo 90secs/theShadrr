@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { blendModes, type BlendMode, type EditorDocument, type EffectLayer, type ImageLayer, type Layer, type MeshPoint } from './editor-document'
+import { blendModes, type BlendMode, type EditorDocument, type EffectLayer, type ImageLayer, type ImageTransform, type Layer, type MeshPoint } from './editor-document'
 
 const blendLabels: Record<BlendMode, string> = { normal: '正常', multiply: '正片叠底', screen: '滤色', overlay: '叠加', 'soft-light': '柔光', 'hard-light': '强光', 'color-dodge': '颜色减淡', difference: '差值' }
 const effectLabel = (type: string) => type === 'ordered-dither' ? '有序抖动' : type === 'gaussian-blur' ? '高斯模糊' : type === 'rgb-channel-offset' ? 'RGB 通道偏移' : type === 'pixel-stretch' ? '像素拉伸' : type === 'mesh-gradient' ? '网格渐变' : type === 'color-map' ? '色彩映射' : type === 'halftone' ? '半调' : '噪点'
@@ -77,18 +77,40 @@ function CompositionControls({ document, layer }: { document: EditorDocument; la
   </div>
 }
 
+function ImageTransformControls({ document, layer }: { document: EditorDocument; layer: ImageLayer }) {
+  const [draft, setDraft] = useState<{ field: keyof ImageTransform; value: string } | null>(null)
+  const commit = (field: keyof ImageTransform, value: number) => {
+    setDraft(null)
+    if (Number.isFinite(value) && (field !== 'scale' || value > 0)) {
+      document.updateImageTransform(layer.id, { [field]: value })
+    }
+  }
+  return <div className="image-transform">
+    {([['x', 'X 位置', 'px'], ['y', 'Y 位置', 'px'], ['scale', '等比缩放', '×']] as const).map(([field, label, unit]) =>
+      <label key={field}>{label}<span className="parameter-value" aria-hidden="true">{unit}</span>
+        <input aria-label={label} type="number" step="any" value={draft?.field === field ? draft.value : layer.transform[field]}
+          onChange={(event) => setDraft({ field, value: event.target.value })}
+          onBlur={(event) => commit(field, event.currentTarget.valueAsNumber)}
+          onKeyDown={(event) => { if (event.key === 'Enter') commit(field, event.currentTarget.valueAsNumber) }} />
+      </label>
+    )}
+  </div>
+}
+
 export function EffectParameters({ document }: { document: EditorDocument }) {
   const state = useSyncExternalStore(document.subscribe, document.getSnapshot)
   const layer = state.layers.find((candidate) => candidate.id === state.selectedLayerId)
   return <aside className="panel parameters" aria-labelledby="parameters-title">
     <div className="panel-heading"><h2 id="parameters-title">参数</h2><span>{layer?.kind === 'image' ? 'IMAGE' : layer?.type.replaceAll('-', ' ').toUpperCase() ?? '↗'}</span></div>
-    {layer?.kind === 'image' ? <div className="parameter-controls" key={layer.id}>
-      <h3 className="image-name">{layer.image.name}</h3>
-      <p>{layer.image.width} × {layer.image.height} px</p>
-      <CompositionControls document={document} layer={layer} />
-    </div> : layer ? <div className="parameter-controls" key={layer.id}>
-      <h3>{effectLabel(layer.type)}</h3>
-      {layer.type === 'ordered-dither' ? <>
+    {layer ? <div className="parameter-controls" key={layer.id}>
+      <div className="parameter-heading">
+        <h3 className={layer.kind === 'image' ? 'image-name' : undefined}>{layer.kind === 'image' ? layer.image.name : effectLabel(layer.type)}</h3>
+        <button className="reset-parameters" aria-label="重置本层参数" title="重置本层参数" onClick={() => document.resetLayerParameters(layer.id)}><span aria-hidden="true">↺</span></button>
+      </div>
+      {layer.kind === 'image' ? <>
+        <p>{layer.image.width} × {layer.image.height} px</p>
+        <ImageTransformControls document={document} layer={layer} />
+      </> : layer.type === 'ordered-dither' ? <>
         <p>用规则网纹表现有限色阶。彩色色阶按每个 RGB 通道计算，图案尺寸以图像像素计。</p>
         <label>色彩模式<select aria-label="色彩模式" value={String(layer.parameters.mode)} onChange={(event) => document.updateParameters(layer.id, { mode: event.target.value })}><option value="color">彩色</option><option value="monochrome">黑白</option></select></label>
         <label>色阶数量 <span className="parameter-value">{Number(layer.parameters.levels)}</span><input aria-label="色阶数量" type="range" min="2" max="16" step="1" value={Number(layer.parameters.levels)} onChange={(event) => document.updateParameters(layer.id, { levels: Number(event.target.value) })} /></label>
@@ -123,7 +145,6 @@ export function EffectParameters({ document }: { document: EditorDocument }) {
       <label className="checkbox-control"><input type="checkbox" checked={Boolean(layer.parameters.colored)} onChange={(event) => document.updateParameters(layer.id, { colored: event.target.checked })} />彩色噪点</label>
       <label>随机种子<input type="number" min="0" max="999999" step="1" value={Number(layer.parameters.seed)} onChange={(event) => { if (event.target.value !== '' && event.target.validity.valid) document.updateParameters(layer.id, { seed: Number(event.target.value) }) }} /></label>
       </>}
-      <button onClick={() => document.resetLayerParameters(layer.id)}>重置本层参数</button>
       <CompositionControls document={document} layer={layer} />
     </div> : <div className="panel-empty"><span className="parameter-symbol" aria-hidden="true">☷</span><h3>每一层，都有可能</h3><p>选择一个图层，在这里调节它的参数。</p></div>}
     <div className="panel-foot">选择图层 · 调整参数</div>
