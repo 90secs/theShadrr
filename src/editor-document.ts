@@ -216,9 +216,7 @@ export function createEditorDocument(storage?: EditorStorage) {
   const canMoveLayer = (id: string, index: number) => {
     const { layers } = store.getState()
     const origin = layers.findIndex((layer) => layer.id === id)
-    if (origin < 0 || origin === index || !inLayerBounds(index, layers.length)) return false
-    const movedOver = layers.slice(Math.min(origin, index), Math.max(origin, index) + 1)
-    return movedOver.every((layer) => layer.kind === layers[origin].kind)
+    return origin >= 0 && origin !== index && inLayerBounds(index, layers.length)
   }
 
   const importImages = (images: readonly PreparedImage[]) => {
@@ -287,7 +285,11 @@ export function createEditorDocument(storage?: EditorStorage) {
       if (type !== 'noise' && type !== 'halftone' && type !== 'color-map' && type !== 'mesh-gradient' && type !== 'pixel-stretch' && type !== 'gaussian-blur' && type !== 'ordered-dither' && type !== 'rgb-channel-offset') throw new Error('此效果尚未提供。')
       const id = crypto.randomUUID()
       const layer: EffectLayer = { id, kind: 'effect', type, parameters: defaultsFor(type), visible: true, opacity: 1, blendMode: 'normal' }
-      commit((state) => ({ layers: [...state.layers, layer], selectedLayerId: id }))
+      commit(({ layers, selectedLayerId }) => {
+        const selectedIndex = layers.findIndex((candidate) => candidate.id === selectedLayerId)
+        const index = selectedIndex === -1 ? layers.length : selectedIndex + 1
+        return { layers: layers.toSpliced(index, 0, layer), selectedLayerId: id }
+      })
       return id
     },
     selectLayer(id: string | null) {

@@ -78,13 +78,38 @@ it('preserves existing edits, view, and history when appending images or committ
   expect(document.getSnapshot()).toMatchObject({ view, selectedLayerId: poster, layers: [{ id: poster }] })
 })
 
-it('keeps images on their side of an intervening effect when reordering', () => {
+it('reorders images and effects across each other while preserving selection through history', () => {
   const document = createEditorDocument()
   const poster = document.importImage({ name: 'poster.png', format: 'png', width: 240, height: 160 })
   const noise = document.addEffect('noise')
   const logo = document.importImage({ name: 'logo.png', format: 'png', width: 40, height: 20 })
-  document.moveLayer(poster, 2)
+  document.moveLayer(logo, 0)
+  expect(document.getSnapshot().layers.map(({ id }) => id)).toEqual([logo, poster, noise])
+  document.moveLayer(noise, 0)
+  expect(document.getSnapshot().layers.map(({ id }) => id)).toEqual([noise, logo, poster])
+  document.undo()
+  document.undo()
   expect(document.getSnapshot().layers.map(({ id }) => id)).toEqual([poster, noise, logo])
+  document.redo()
+  document.redo()
+  expect(document.getSnapshot()).toMatchObject({ selectedLayerId: logo, layers: [{ id: noise }, { id: logo }, { id: poster }] })
+})
+
+it('adds effects immediately above either selected layer type or at the top without selection', () => {
+  const document = createEditorDocument()
+  const poster = document.importImage({ name: 'poster.png', format: 'png', width: 240, height: 160 })
+  const logo = document.importImage({ name: 'logo.png', format: 'png', width: 40, height: 20 })
+
+  document.selectLayer(poster)
+  const dither = document.addEffect('ordered-dither')
+  expect(document.getSnapshot()).toMatchObject({ selectedLayerId: dither, layers: [{ id: poster }, { id: dither }, { id: logo }] })
+
+  const noise = document.addEffect('noise')
+  expect(document.getSnapshot()).toMatchObject({ selectedLayerId: noise, layers: [{ id: poster }, { id: dither }, { id: noise }, { id: logo }] })
+
+  document.selectLayer(null)
+  const blur = document.addEffect('gaussian-blur')
+  expect(document.getSnapshot()).toMatchObject({ selectedLayerId: blur, layers: [{ id: poster }, { id: dither }, { id: noise }, { id: logo }, { id: blur }] })
 })
 
 it('prepares full-resolution local exports with format-specific transparency and quality', () => {
