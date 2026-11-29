@@ -1,10 +1,10 @@
 import { useRef, useState, useSyncExternalStore } from 'react'
-import { isVisibleImageLayer, type EditorDocument, type ImageFormat } from './editor-document'
+import { hasVisibleImagePixels, type EditorDocument, type ImageFormat } from './editor-document'
 import { downloadImage, encodeImageExport } from './image-export'
 
 export function ExportControls({ document, importing }: { document: EditorDocument; importing: boolean }) {
   const state = useSyncExternalStore(document.subscribe, document.getSnapshot)
-  const canExport = Boolean(state.layers.find(isVisibleImageLayer)?.pixels)
+  const canExport = hasVisibleImagePixels(state)
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const running = useRef(false)

@@ -39,9 +39,17 @@ export interface EffectLayer extends LayerComposition {
   readonly parameters: Readonly<Record<string, ParameterValue>>
 }
 
+export interface ImageTransform {
+  readonly x: number
+  readonly y: number
+  readonly scale: number
+}
+
 export interface ImageLayer extends LayerComposition {
   readonly kind: 'image'
   readonly image: ImageMetadata
+  readonly transform: ImageTransform
+  readonly initialTransform: ImageTransform
   /** Session-only source pixels, shared by reference with history snapshots. */
   readonly pixels: HTMLCanvasElement | null
 }
@@ -52,6 +60,8 @@ export const isImageLayer = (layer: Layer): layer is ImageLayer => layer.kind ==
 export const isEffectLayer = (layer: Layer): layer is EffectLayer => layer.kind === 'effect'
 export const isVisibleImageLayer = (layer: Layer): layer is ImageLayer =>
   isImageLayer(layer) && layer.visible && layer.opacity > 0
+export const hasVisibleImagePixels = (state: EditorDocumentState) =>
+  state.layers.some((layer) => isVisibleImageLayer(layer) && layer.pixels !== null)
 
 export interface CanvasSize {
   readonly width: number
@@ -83,8 +93,33 @@ type SavedDocument = Pick<EditorDocumentState, 'selectedLayerId' | 'view' | 'nee
   layers: SavedEffectLayer[]
 }
 
+type ImageImportInput = { name: string; format: string; width: number; height: number }
+type PreparedImage = Pick<ImageLayer, 'image' | 'pixels'>
+
+/** Copy a decoded source into session-owned pixels before closing its bitmap. */
+export function prepareImageImport(input: ImageImportInput, source?: CanvasImageSource): PreparedImage {
+  if (input.format !== 'png' && input.format !== 'jpg' && input.format !== 'webp') {
+    throw new Error('不支持此图片格式，请选择 PNG、JPG 或 WebP 图片。')
+  }
+  if (!Number.isSafeInteger(input.width) || !Number.isSafeInteger(input.height) || input.width <= 0 || input.height <= 0) {
+    throw new Error('无法读取图片尺寸，请选择有效的图片。')
+  }
+  const scale = Math.min(1, 4096 / Math.max(input.width, input.height))
+  const image: ImageMetadata = { ...input, format: input.format, width: Math.max(1, Math.round(input.width * scale)), height: Math.max(1, Math.round(input.height * scale)), originalWidth: input.width, originalHeight: input.height }
+  if (!source) return { image, pixels: null }
+  const pixels = globalThis.document.createElement('canvas')
+  pixels.width = image.width
+  pixels.height = image.height
+  const context = pixels.getContext('2d')
+  if (!context) throw new Error('无法创建本地图像，请重试或更换浏览器。')
+  context.imageSmoothingQuality = 'high'
+  context.drawImage(source, 0, 0, image.width, image.height)
+  return { image, pixels }
+}
+
 // History compares source canvases by reference and other state by value.
 const omitPixels = (key: string, value: unknown) => key === 'pixels' ? undefined : value
+const inLayerBounds = (index: number, length: number) => Number.isInteger(index) && index >= 0 && index < length
 
 function sameLayerPixels(current: readonly Layer[], next: readonly Layer[]) {
   return current === next || current.every((layer, index) => {
@@ -178,6 +213,39 @@ export function createEditorDocument(storage?: EditorStorage) {
     commit((state) => ({ layers: state.layers.map((candidate) => candidate.id === layer.id ? layer : candidate) }))
   }
 
+  const canMoveLayer = (id: string, index: number) => {
+    const { layers } = store.getState()
+    const origin = layers.findIndex((layer) => layer.id === id)
+    if (origin < 0 || origin === index || !inLayerBounds(index, layers.length)) return false
+    const movedOver = layers.slice(Math.min(origin, index), Math.max(origin, index) + 1)
+    return movedOver.every((layer) => layer.kind === layers[origin].kind)
+  }
+
+  const importImages = (images: readonly PreparedImage[]) => {
+    if (images.length === 0) return []
+    const state = store.getState()
+    const { width, height } = images[0].image
+    const canvas = state.canvas ?? { width, height }
+    const imported = images.map(({ image, pixels }): ImageLayer => {
+      const scale = Math.min(1, canvas.width / image.width, canvas.height / image.height)
+      const transform = { x: (canvas.width - image.width * scale) / 2, y: (canvas.height - image.height * scale) / 2, scale }
+      return { id: crypto.randomUUID(), kind: 'image', image, pixels, transform, initialTransform: transform, visible: true, opacity: 1, blendMode: 'normal' }
+    })
+    // The v1 adapter only retains effects and needs the original image underneath them.
+    const layers = state.needsImageReimport
+      ? [imported[0], ...state.layers, ...imported.slice(1)]
+      : [...state.layers, ...imported]
+    gesture = 'idle'
+    commit({
+      canvas,
+      layers,
+      selectedLayerId: imported.at(-1)!.id,
+      needsImageReimport: false,
+      view: state.canvas ? state.view : { zoom: 1, pan: { x: 0, y: 0 } },
+    })
+    return imported.map(({ id }) => id)
+  }
+
   return {
     getSnapshot: store.getState,
     subscribe: (listener: () => void) => store.subscribe(listener),
@@ -226,12 +294,12 @@ export function createEditorDocument(storage?: EditorStorage) {
       if (id !== null) requireLayer(id)
       commit({ selectedLayerId: id })
     },
+    canMoveLayer,
     moveLayer(id: string, index: number) {
       const layer = requireLayer(id)
       const current = store.getState().layers
-      if (!Number.isInteger(index) || index < 0 || index >= current.length) throw new RangeError('无效的图层位置。')
-      // The single-image renderer takes its source from the bottom of the stack.
-      if (layer.kind === 'image' || current[index].kind === 'image') return
+      if (!inLayerBounds(index, current.length)) throw new RangeError('无效的图层位置。')
+      if (!canMoveLayer(id, index)) return
       const layers = current.filter((candidate) => candidate.id !== id)
       layers.splice(index, 0, layer)
       commit({ layers })
@@ -298,38 +366,9 @@ export function createEditorDocument(storage?: EditorStorage) {
       const layers = state.layers.filter((layer) => layer.id !== id)
       commit({ layers, selectedLayerId: state.selectedLayerId === id ? (layers[Math.min(index, layers.length - 1)]?.id ?? null) : state.selectedLayerId })
     },
-    importImage(input: { name: string; format: string; width: number; height: number }, source?: CanvasImageSource) {
-      if (input.format !== 'png' && input.format !== 'jpg' && input.format !== 'webp') {
-        throw new Error('不支持此图片格式，请选择 PNG、JPG 或 WebP 图片。')
-      }
-      if (!Number.isSafeInteger(input.width) || !Number.isSafeInteger(input.height) || input.width <= 0 || input.height <= 0) {
-        throw new Error('无法读取图片尺寸，请选择有效的图片。')
-      }
-      const scale = Math.min(1, 4096 / Math.max(input.width, input.height))
-      const image: ImageMetadata = { ...input, format: input.format, width: Math.max(1, Math.round(input.width * scale)), height: Math.max(1, Math.round(input.height * scale)), originalWidth: input.width, originalHeight: input.height }
-      let pixels: HTMLCanvasElement | null = null
-      if (source) {
-        pixels = globalThis.document.createElement('canvas')
-        pixels.width = image.width
-        pixels.height = image.height
-        const context = pixels.getContext('2d')
-        if (!context) throw new Error('无法创建本地图像，请重试或更换浏览器。')
-        context.imageSmoothingQuality = 'high'
-        context.drawImage(source, 0, 0, image.width, image.height)
-      }
-      const state = store.getState()
-      const previous = state.layers.find(isImageLayer)
-      const layer: ImageLayer = previous
-        ? { ...previous, image, pixels }
-        : { id: crypto.randomUUID(), kind: 'image', image, pixels, visible: true, opacity: 1, blendMode: 'normal' }
-      commit({
-        canvas: state.canvas ?? { width: image.width, height: image.height },
-        layers: previous ? state.layers.map((entry) => entry.id === previous.id ? layer : entry) : [layer, ...state.layers],
-        selectedLayerId: layer.id,
-        needsImageReimport: false,
-        view: { zoom: 1, pan: { x: 0, y: 0 } },
-      })
-      return layer.id
+    importImages,
+    importImage(input: ImageImportInput, source?: CanvasImageSource) {
+      return importImages([prepareImageImport(input, source)])[0]
     },
     setView(view: CanvasView) {
       if (!Number.isFinite(view.zoom) || view.zoom <= 0 ||

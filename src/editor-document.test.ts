@@ -1,21 +1,29 @@
 import { describe, expect, it } from 'vitest'
-import { createEditorDocument, editorStorageKey, isEffectLayer, isImageLayer, type EditorDocument } from './editor-document'
+import { createEditorDocument, editorStorageKey, isEffectLayer, isImageLayer, prepareImageImport, type EditorDocument } from './editor-document'
 
 const effectLayers = (document: EditorDocument) => document.getSnapshot().layers.filter(isEffectLayer)
 
-it('creates a fixed canvas and selects the new image beneath existing effects', () => {
+it('composes a batch on the first image’s canvas and undoes it as one edit', () => {
   const document = createEditorDocument()
-  const effectId = document.addEffect('noise')
-  const imageId = document.importImage({ name: 'poster.png', format: 'png', width: 240, height: 160 })
+  const [poster, texture, logo] = document.importImages([
+    prepareImageImport({ name: 'poster.png', format: 'png', width: 240, height: 160 }),
+    prepareImageImport({ name: 'texture.jpg', format: 'jpg', width: 480, height: 200 }),
+    prepareImageImport({ name: 'logo.webp', format: 'webp', width: 40, height: 20 }),
+  ])
 
   expect(document.getSnapshot()).toMatchObject({
     canvas: { width: 240, height: 160 },
-    selectedLayerId: imageId,
+    selectedLayerId: logo,
     layers: [
-      { kind: 'image', id: imageId, image: { name: 'poster.png' }, visible: true },
-      { kind: 'effect', id: effectId, type: 'noise' },
+      { kind: 'image', id: poster, image: { name: 'poster.png' }, transform: { x: 0, y: 0, scale: 1 } },
+      { kind: 'image', id: texture, image: { name: 'texture.jpg' }, transform: { x: 0, y: 30, scale: 0.5 } },
+      { kind: 'image', id: logo, image: { name: 'logo.webp' }, transform: { x: 100, y: 70, scale: 1 }, initialTransform: { x: 100, y: 70, scale: 1 } },
     ],
   })
+  document.undo()
+  expect(document.getSnapshot()).toMatchObject({ canvas: null, selectedLayerId: null, layers: [], canUndo: false })
+  document.redo()
+  expect(document.getSnapshot().layers.map(({ id }) => id)).toEqual([poster, texture, logo])
 })
 
 it('keeps the canvas and effects when the image is hidden or deleted through history', () => {
@@ -45,7 +53,38 @@ it('keeps the canvas and effects when the image is hidden or deleted through his
   expect(document.getSnapshot().layers.map(({ id }) => id)).toEqual([effectId])
 
   document.importImage({ name: 'replacement.jpg', format: 'jpg', width: 320, height: 80 })
-  expect(document.getSnapshot().canvas).toEqual({ width: 240, height: 160 })
+  expect(document.getSnapshot()).toMatchObject({
+    canvas: { width: 240, height: 160 },
+    layers: [{ id: effectId }, { kind: 'image', image: { name: 'replacement.jpg' } }],
+  })
+})
+
+it('preserves existing edits, view, and history when appending images or committing an empty batch', () => {
+  const document = createEditorDocument()
+  const poster = document.importImage({ name: 'poster.png', format: 'png', width: 240, height: 160 })
+  const view = { zoom: 2, pan: { x: 16, y: -8 } }
+  document.setView(view)
+  const before = document.getSnapshot()
+  expect(document.importImages([])).toEqual([])
+  expect(document.getSnapshot()).toBe(before)
+
+  const logo = document.importImage({ name: 'logo.webp', format: 'webp', width: 40, height: 20 })
+  document.moveLayer(logo, 0)
+  expect(document.getSnapshot()).toMatchObject({
+    canvas: { width: 240, height: 160 }, view, selectedLayerId: logo, layers: [{ id: logo }, { id: poster }],
+  })
+  document.undo()
+  document.undo()
+  expect(document.getSnapshot()).toMatchObject({ view, selectedLayerId: poster, layers: [{ id: poster }] })
+})
+
+it('keeps images on their side of an intervening effect when reordering', () => {
+  const document = createEditorDocument()
+  const poster = document.importImage({ name: 'poster.png', format: 'png', width: 240, height: 160 })
+  const noise = document.addEffect('noise')
+  const logo = document.importImage({ name: 'logo.png', format: 'png', width: 40, height: 20 })
+  document.moveLayer(poster, 2)
+  expect(document.getSnapshot().layers.map(({ id }) => id)).toEqual([poster, noise, logo])
 })
 
 it('prepares full-resolution local exports with format-specific transparency and quality', () => {
@@ -236,7 +275,7 @@ it('undoes and redoes the first image import with the effects and canvas view in
   document.redo()
   expect(document.getSnapshot()).toMatchObject({
     canvas: { width: 100, height: 80 },
-    layers: [{ id: imageId, image: { name: 'first.png' } }, { id: effectId }],
+    layers: [{ id: effectId }, { id: imageId, image: { name: 'first.png' } }],
     view: { zoom: 1, pan: { x: 0, y: 0 } },
   })
 })

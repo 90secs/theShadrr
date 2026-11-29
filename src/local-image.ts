@@ -1,7 +1,7 @@
-import type { ImageFormat } from './editor-document'
+import { prepareImageImport, type ImageFormat } from './editor-document'
 
 /** Inspect local bytes so renamed or missing-MIME files are handled honestly. */
-export async function decodeLocalImage(file: File) {
+async function decodeLocalImage(file: File) {
   const bytes = new Uint8Array(await file.slice(0, 12).arrayBuffer())
   let format: ImageFormat
   if ([137, 80, 78, 71, 13, 10, 26, 10].every((byte, index) => bytes[index] === byte)) format = 'png'
@@ -13,5 +13,14 @@ export async function decodeLocalImage(file: File) {
     return { bitmap, format }
   } catch {
     throw new Error('无法读取这张图片，文件可能已损坏。请尝试另一张 PNG、JPG 或 WebP 图片。')
+  }
+}
+
+export async function loadLocalImage(file: File) {
+  const { bitmap, format } = await decodeLocalImage(file)
+  try {
+    return prepareImageImport({ name: file.name, format, width: bitmap.width, height: bitmap.height }, bitmap)
+  } finally {
+    bitmap.close()
   }
 }

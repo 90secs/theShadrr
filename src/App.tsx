@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createEditorDocument, isImageLayer, type EditorDocument } from './editor-document'
-import { decodeLocalImage } from './local-image'
+import { loadLocalImage } from './local-image'
 import { CanvasPreview, type PreviewStatus } from './CanvasPreview'
 import { LayerStack, EffectParameters } from './EffectPanels'
 import { ExportControls } from './ExportControls'
@@ -20,44 +20,54 @@ function supportsWebGL2() {
 function Workspace({ document }: { document: EditorDocument }) {
   const state = useSyncExternalStore(document.subscribe, document.getSnapshot)
   const fileInput = useRef<HTMLInputElement>(null)
-  const importSequence = useRef(0)
+  const importQueue = useRef<Promise<void> | null>(null)
+  const importSession = useRef(0)
   const [busy, setBusy] = useState(false)
   const [previewStatus, setPreviewStatus] = useState<PreviewStatus>('ready')
-  const [error, setError] = useState('')
-  useEffect(() => () => { importSequence.current += 1 }, [])
-  const importFile = async (files: FileList | null) => {
-    if (!files?.length) return
-    const sequence = ++importSequence.current
-    setError('')
-    setBusy(false)
-    if (files.length !== 1) {
-      setError('请一次导入一张 PNG、JPG 或 WebP 图片。')
-      return
-    }
-    const file = files[0]
+  const [importErrors, setImportErrors] = useState<string[]>([])
+  useEffect(() => () => { importSession.current += 1 }, [])
+  const importFiles = (files: FileList | null) => {
+    // File inputs clear their FileList and drops only expose it during the event.
+    const batch = Array.from(files ?? [])
+    if (batch.length === 0) return
+    const session = importSession.current
+    if (!importQueue.current) setImportErrors([])
     setBusy(true)
-    try {
-      const { bitmap, format } = await decodeLocalImage(file)
-      try {
-        if (sequence !== importSequence.current) return
-        document.importImage({ name: file.name, format, width: bitmap.width, height: bitmap.height }, bitmap)
-      } finally {
-        bitmap.close()
+    const pending = (importQueue.current ?? Promise.resolve()).then(async () => {
+      if (session !== importSession.current) return
+      const images: Awaited<ReturnType<typeof loadLocalImage>>[] = []
+      const failures: string[] = []
+      for (const file of batch) {
+        try {
+          images.push(await loadLocalImage(file))
+        } catch (cause) {
+          failures.push(`${file.name}：${cause instanceof Error ? cause.message : '图片导入失败，请重试。'}`)
+        }
+        if (session !== importSession.current) return
       }
-    } catch (cause) {
-      if (sequence === importSequence.current) setError(cause instanceof Error ? cause.message : '图片导入失败，请重试。')
-    } finally {
-      if (sequence === importSequence.current) setBusy(false)
-    }
+      document.importImages(images)
+      if (failures.length) setImportErrors((previous) => [...previous, ...failures])
+    }).catch((cause: unknown) => {
+      if (session === importSession.current) setImportErrors((previous) => [...previous, cause instanceof Error ? cause.message : '图片导入失败，请重试。'])
+    })
+    importQueue.current = pending
+    void pending.then(() => {
+      if (session !== importSession.current || importQueue.current !== pending) return
+      importQueue.current = null
+      setBusy(false)
+    })
   }
   const zoom = (factor: number) => document.setView({ ...state.view, zoom: Math.max(0.1, Math.min(8, state.view.zoom * factor)) })
   const { canvas } = state
-  const image = state.layers.find(isImageLayer)?.image
-  const resized = image && (image.width !== image.originalWidth || image.height !== image.originalHeight)
+  const images = state.layers.filter(isImageLayer).map(({ image }) => image)
+  const image = images[0]
+  const resizedImages = images.filter((image) => image.width !== image.originalWidth || image.height !== image.originalHeight)
   const dimensions = canvas && `${canvas.width} × ${canvas.height}`
   return (
-    <div className="workspace" onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy' }} onDrop={(event) => { event.preventDefault(); void importFile(event.dataTransfer.files) }}>
-      <input ref={fileInput} type="file" hidden accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" aria-label="选择本地图片" onChange={(event) => { void importFile(event.target.files); event.target.value = '' }} />
+    <div className="workspace"
+      onDragOver={(event) => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy' } }}
+      onDrop={(event) => { if (event.dataTransfer.files.length) { event.preventDefault(); importFiles(event.dataTransfer.files) } }}>
+      <input ref={fileInput} type="file" hidden multiple accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" aria-label="选择本地图片" onChange={(event) => { importFiles(event.target.files); event.target.value = '' }} />
       <header className="topbar">
         <a className="wordmark" href={import.meta.env.BASE_URL}>theShadrr<span>®</span></a>
         <span className="project-name">未命名实验 <span>/ 001</span></span>
@@ -78,16 +88,16 @@ function Workspace({ document }: { document: EditorDocument }) {
               <div className="artwork" aria-hidden="true"><div /><div /><div /></div>
               <span className="eyebrow">YOUR NEXT EXPERIMENT</span>
               <h1>{state.needsImageReimport ? '编辑设置已恢复。' : '给图像一点新想法。'}</h1>
-              <p>{state.needsImageReimport ? '原始图片未保存，请重新导入图片以继续编辑。' : '从本机导入一张图片，开启视觉实验。'}</p>
+              <p>{state.needsImageReimport ? '原始图片未保存，请重新导入图片以继续编辑。' : '从本机导入图片，开启视觉实验。'}</p>
               <button className="import-button" disabled={busy} onClick={() => fileInput.current?.click()}>＋ 导入图片</button>
               <span className="formats">PNG · JPG · WebP</span>
               <p className="availability">也可以将图片拖入工作台</p>
             </div>}
           </div>
           {busy && <p className="import-message" role="status">正在本地读取并处理图片…</p>}
-          {error && <p className="import-message error" role="alert">{error}</p>}
-          {resized && <p className="import-message" role="status">原图 {image.originalWidth} × {image.originalHeight} 超过最长边 4096px，已在本地缩小为 {image.width} × {image.height}。导出将基于缩小后的图片。</p>}
-          <div className="canvas-footer"><span className="image-name">{image ? `${image.name} · ${dimensions}` : dimensions ?? '尚未导入图片'}</span>{canvas && <button disabled={busy} onClick={() => fileInput.current?.click()}>{image ? '替换图片' : '＋ 导入图片'}</button>}<span>原图与处理均留在本机</span></div>
+          {importErrors.length > 0 && <p className="import-message error" role="alert">{importErrors.join('\n')}</p>}
+          {resizedImages.length > 0 && <p className="import-message" role="status">{resizedImages.map((image) => `${image.name} 的原图 ${image.originalWidth} × ${image.originalHeight} 超过最长边 4096px，已在本地缩小为 ${image.width} × ${image.height}。`).join('\n')}{images.length === 1 && canvas?.width === image.width && canvas.height === image.height && '导出将基于缩小后的图片。'}</p>}
+          <div className="canvas-footer"><span className="image-name">{image ? `${image.name} · ${dimensions}` : dimensions ?? '尚未导入图片'}</span>{canvas && <button disabled={busy} onClick={() => fileInput.current?.click()}>＋ 导入图片</button>}<span>原图与处理均留在本机</span></div>
         </section>
         <EffectParameters document={document} />
       </main>
