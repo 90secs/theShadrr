@@ -1,19 +1,22 @@
 // Run against Vite production preview. Optional first argument: Playwright module URL.
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { launchBrowser, previewUrl } from './v03-browser.mjs'
 
-const { chromium } = await import(process.argv[2] || 'playwright')
-const browser = await chromium.launch({
-  headless: true,
-  ...(process.env.BROWSER_EXECUTABLE_PATH && { executablePath: process.env.BROWSER_EXECUTABLE_PATH }),
-  args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
-})
+const browser = await launchBrowser()
 
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
   const errors = []
   page.on('pageerror', (error) => errors.push(error.message))
-  await page.goto(process.env.PREVIEW_URL || 'http://127.0.0.1:5174')
+  // Some browsers in the production target support WebGL 2 without these methods.
+  await page.addInitScript(() => {
+    delete Array.prototype.toReversed
+    delete Array.prototype.toSpliced
+    delete Array.prototype.with
+  })
+  await page.goto(previewUrl)
+  await page.getByRole('main', { name: '图像效果工作台' }).waitFor({ timeout: 3000 })
   assert.equal(await page.evaluate(() => Boolean(document.createElement('canvas').getContext('webgl2'))), true)
 
   const fixture = async (name, width, height, color) => {
@@ -156,7 +159,7 @@ try {
   assert.equal(await rows.count(), 2)
   assert.equal(await restore(bottom).count(), 1)
   assert.deepEqual(errors, [])
-  console.log('PASS: reload, same-name layer choosers, failed restore, partial preview/export, exact recovered preview and PNG, and different-size restoration on a fixed canvas.')
+  console.log('PASS: editing without Array copying methods, reload, same-name layer choosers, failed restore, partial preview/export, exact recovered preview and PNG, and different-size restoration on a fixed canvas.')
 } finally {
   await browser.close()
 }

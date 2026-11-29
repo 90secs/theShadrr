@@ -1,20 +1,16 @@
 // Run against Vite production preview. Optional first argument: Playwright module URL.
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { launchBrowser, previewUrl } from './v03-browser.mjs'
 
-const { chromium } = await import(process.argv[2] || 'playwright')
-const browser = await chromium.launch({
-  headless: true,
-  ...(process.env.BROWSER_EXECUTABLE_PATH && { executablePath: process.env.BROWSER_EXECUTABLE_PATH }),
-  args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
-})
+const browser = await launchBrowser()
 
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
   const errors = []
   page.on('pageerror', (error) => errors.push(error.message))
   page.on('console', (message) => { if (message.type() === 'error' || /GL_INVALID/.test(message.text())) errors.push(message.text()) })
-  await page.goto(process.env.PREVIEW_URL || 'http://127.0.0.1:5174')
+  await page.goto(previewUrl)
   assert.equal(await page.evaluate(() => Boolean(document.createElement('canvas').getContext('webgl2'))), true)
 
   const files = await page.evaluate(() => {
@@ -49,6 +45,11 @@ try {
         context.fillStyle = '#ff0000'
         context.fillRect(0, 0, 4096, 1)
       }),
+      blank: png('blank.png', 4, 4, () => {}),
+      stripes: png('stripes.png', 64, 64, (context) => {
+        context.fillStyle = '#ff0000'
+        for (let x = 0; x < 64; x += 16) context.fillRect(x, 0, 5, 64)
+      }),
       unsupported: { name: 'unsupported.gif', mimeType: 'image/gif', base64: btoa('GIF89a') },
       corrupt: { name: 'corrupt.png', mimeType: 'image/png', base64: btoa('\x89PNG\r\n\x1a\n') },
     }
@@ -80,7 +81,7 @@ try {
     }, { x, y, rgba }, { timeout: 3000 })
   }
   const exportToggle = button('导出图像 ↗')
-  const exportPng = async () => {
+  const exportPng = async (width = 96, height = 64) => {
     await exportToggle.click()
     const downloaded = page.waitForEvent('download')
     await button('下载图片').click()
@@ -96,7 +97,7 @@ try {
       context.drawImage(image, 0, 0)
       return { width: canvas.width, height: canvas.height, pixels: Array.from(context.getImageData(0, 0, canvas.width, canvas.height).data) }
     }, bytes.toString('base64'))
-    assert.deepEqual([result.width, result.height], [96, 64])
+    assert.deepEqual([result.width, result.height], [width, height])
     await exportToggle.click()
     return (x, y) => result.pixels.slice((y * result.width + x) * 4, (y * result.width + x) * 4 + 4)
   }
@@ -181,8 +182,45 @@ try {
   assert.deepEqual(thin(8, 30), [0, 255, 255, 255])
   assert.deepEqual(thin(8, 31), [3, 252, 252, 255])
   assert.deepEqual(thin(8, 32), [3, 252, 252, 255])
+  await button('新建画布').click()
+  await drop(files.blank, files.stripes)
+  await button('stripes.png').waitFor({ timeout: 3000 })
+  await ready()
+  const checkStripes = async (alpha) => {
+    const stripes = await exportPng(4, 4)
+    for (let y = 0; y < 4; y++) {
+      for (let x = 0; x < 4; x++) {
+        const [red, green, blue, actualAlpha] = stripes(x, y)
+        assert.deepEqual([red, green, blue], [255, 0, 0], `stripes at (${x}, ${y})`)
+        assert.ok(Math.abs(actualAlpha - alpha) <= 2, `stripes at (${x}, ${y}): expected alpha near ${alpha}, got ${actualAlpha}`)
+      }
+    }
+  }
+  // Each output pixel covers five opaque columns out of sixteen.
+  await checkStripes(80)
+  await page.getByRole('slider', { name: '不透明度', exact: true }).fill('0.5')
+  await checkStripes(40)
+
+  await page.setViewportSize({ width: 1024, height: 600 })
+  const preview = page.locator('.canvas-space')
+  const { height: initialHeight } = await preview.boundingBox()
+  const invalidFiles = Array.from({ length: 25 }, (_, index) => ({ ...files.unsupported, name: `invalid-${index + 1}.gif` }))
+  await drop({ ...files.logo, name: 'valid.png' }, ...invalidFiles)
+  await button('valid.png').waitFor({ timeout: 3000 })
+  await ready()
+  const alert = page.getByRole('alert')
+  assert.match(await alert.innerText(), /invalid-1\.gif[\s\S]*invalid-25\.gif/)
+  const { height } = await preview.boundingBox()
+  assert.ok(height >= initialHeight * 0.7, `expected the preview to keep at least 70% of ${initialHeight}px, got ${height}px`)
+  await alert.focus()
+  assert.equal(await alert.evaluate((element) => element === document.activeElement), true)
+  await page.keyboard.press('End')
+  await page.waitForFunction(() => {
+    const alert = document.querySelector('[role="alert"]')
+    return alert.scrollTop > 0 && alert.scrollTop + alert.clientHeight >= alert.scrollHeight - 1
+  }, undefined, { timeout: 3000 })
   assert.deepEqual(errors, [])
-  console.log('PASS: ordered multi-select and queued drops, named failures, batch history, all eight modes, partial alpha, sizing, reordering, visibility, and fixed-size export.')
+  console.log('PASS: ordered multi-select and queued drops, scrollable named failures, batch history, all eight modes, partial alpha, sizing, minified alpha coverage, reordering, visibility, and fixed-size export.')
 } finally {
   await browser.close()
 }

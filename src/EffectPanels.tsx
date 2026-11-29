@@ -40,7 +40,7 @@ export function LayerStack({ document, importing, onReimport }: { document: Edit
   const state = useSyncExternalStore(document.subscribe, document.getSnapshot)
   const [menuOpen, setMenuOpen] = useState(false)
   const [dragged, setDragged] = useState<string | null>(null)
-  const layers = state.layers.toReversed()
+  const layers = state.layers.slice().reverse()
   return <aside className="panel effects" aria-labelledby="effects-title">
     <div className="panel-heading"><h2 id="effects-title">图层</h2><span>{String(layers.length).padStart(2, '0')}</span></div>
     <button className="add-effect" disabled={!state.canvas} aria-expanded={menuOpen} aria-controls="effect-menu" onClick={() => setMenuOpen(!menuOpen)}>＋ 添加效果</button>
@@ -102,7 +102,7 @@ function ImageTransformControls({ document, layer }: { document: EditorDocument;
   </div>
 }
 
-export function EffectParameters({ document }: { document: EditorDocument }) {
+export function LayerParameters({ document }: { document: EditorDocument }) {
   const state = useSyncExternalStore(document.subscribe, document.getSnapshot)
   const layer = state.layers.find((candidate) => candidate.id === state.selectedLayerId)
   return <aside className="panel parameters" aria-labelledby="parameters-title">

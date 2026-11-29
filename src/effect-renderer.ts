@@ -1,6 +1,9 @@
 import { blendModes, type EditorDocumentState, type EffectLayer, type MeshPoint } from './editor-document'
 
 const imagePass = 10
+// Bilinear sampling covers two source texels per axis. Use mipmaps for
+// wider footprints, keeping the original interpolation at smaller reductions.
+const minificationScale = 0.5
 const vertexSource = `#version 300 es
 out vec2 uv;
 void main() {
@@ -46,6 +49,7 @@ uniform int ditherSize;
 uniform vec2 rgbOffset;
 uniform vec2 imagePosition;
 uniform float imageScale;
+uniform bool imageMinified;
 
 float randomValue(uvec2 cell, uint channel) {
   uint h = cell.x * 374761393u + cell.y * 668265263u + seed * 2246822519u + channel * 3266489917u;
@@ -101,7 +105,9 @@ vec4 compositeImage(vec4 base) {
   vec2 position = ((low + high) * 0.5 - imagePosition) / imageScale;
   // The uploaded texture is flipped.
   vec2 pixel = vec2(position.x, size.y - position.y) - vec2(0.5);
-  vec4 image = samplePremultiplied(secondary, pixel);
+  vec4 image = imageMinified
+    ? textureLod(secondary, (pixel + vec2(0.5)) / size, -log2(imageScale))
+    : samplePremultiplied(secondary, pixel);
   float effectiveOpacity = opacity * coverage;
   float sourceAlpha = image.a * effectiveOpacity;
   if (sourceAlpha == 0.0) return base;
@@ -237,7 +243,11 @@ export function createEffectRenderer() {
   const shaders: WebGLShader[] = []
   const textures: WebGLTexture[] = []
   const framebuffers: WebGLFramebuffer[] = []
-  const imageTextures = new Map<HTMLCanvasElement, WebGLTexture>()
+  const imageTextures = {
+    straight: new Map<HTMLCanvasElement, WebGLTexture>(),
+    minified: new Map<HTMLCanvasElement, WebGLTexture>(),
+  }
+  const textureMode = (scale: number) => scale < minificationScale ? 'minified' : 'straight'
   let program: WebGLProgram | null = null
   const allocateTexture = () => {
     const texture = gl.createTexture()
@@ -250,8 +260,10 @@ export function createEffectRenderer() {
     return texture
   }
   const dispose = () => {
-    imageTextures.forEach((texture) => gl.deleteTexture(texture))
-    imageTextures.clear()
+    for (const cache of Object.values(imageTextures)) {
+      cache.forEach((texture) => gl.deleteTexture(texture))
+      cache.clear()
+    }
     textures.forEach((texture) => gl.deleteTexture(texture))
     framebuffers.forEach((framebuffer) => gl.deleteFramebuffer(framebuffer))
     shaders.forEach((shader) => gl.deleteShader(shader))
@@ -287,18 +299,25 @@ export function createEffectRenderer() {
     gl.uniform1i(uniform('secondary'), 1)
     gl.activeTexture(gl.TEXTURE0)
   }
-  const imageTexture = (pixels: HTMLCanvasElement) => {
-    const cached = imageTextures.get(pixels)
+  const imageTexture = (pixels: HTMLCanvasElement, mode: keyof typeof imageTextures) => {
+    const cache = imageTextures[mode]
+    const cached = cache.get(pixels)
     if (cached) return cached
     const texture = allocateTexture()
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true)
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
+    // Mipmap generation must average premultiplied colors alongside alpha.
+    // The straight texture still lets unchanged full-canvas originals enter the effect chain directly.
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, mode === 'minified')
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
+    if (mode === 'minified') {
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
+      gl.generateMipmap(gl.TEXTURE_2D)
+    }
     if (gl.getError() !== gl.NO_ERROR) {
       gl.deleteTexture(texture)
       throw new Error('无法上传图像纹理，请尝试较小图片。')
     }
-    imageTextures.set(pixels, texture)
+    cache.set(pixels, texture)
     return texture
   }
   const effectPasses = { noise: 1, halftone: 2, 'color-map': 3, 'mesh-gradient': 4, 'pixel-stretch': 5, 'ordered-dither': 8, 'rgb-channel-offset': 9 }
@@ -371,11 +390,17 @@ export function createEffectRenderer() {
       if (!canvasChanged && state.layers === renderedLayers) return canvas
       renderedLayers = null
 
-      const livePixels = new Set(state.layers.map((layer) => layer.kind === 'image' ? layer.pixels : null))
-      for (const [pixels, texture] of imageTextures) {
-        if (livePixels.has(pixels)) continue
-        gl.deleteTexture(texture)
-        imageTextures.delete(pixels)
+      const livePixels = { straight: new Set<HTMLCanvasElement>(), minified: new Set<HTMLCanvasElement>() }
+      for (const layer of state.layers) {
+        if (layer.kind === 'image' && layer.pixels) livePixels[textureMode(layer.transform.scale)].add(layer.pixels)
+      }
+      for (const mode of ['straight', 'minified'] as const) {
+        const cache = imageTextures[mode]
+        for (const [pixels, texture] of cache) {
+          if (livePixels[mode].has(pixels)) continue
+          gl.deleteTexture(texture)
+          cache.delete(pixels)
+        }
       }
       gl.activeTexture(gl.TEXTURE0)
       if (canvasChanged) {
@@ -411,7 +436,8 @@ export function createEffectRenderer() {
         if (layer.kind === 'image') {
           const { pixels, transform: { x, y, scale } } = layer
           if (!pixels) continue
-          const texture = imageTexture(pixels)
+          const mode = textureMode(scale)
+          const texture = imageTexture(pixels, mode)
           if (firstLayer && layer.opacity === 1 && layer.blendMode === 'normal' && x === 0 && y === 0 && scale === 1 && pixels.width === width && pixels.height === height) {
             current = texture
             firstLayer = false
@@ -421,6 +447,7 @@ export function createEffectRenderer() {
           gl.uniform1i(uniform('effect'), imagePass)
           gl.uniform2f(uniform('imagePosition'), x, y)
           gl.uniform1f(uniform('imageScale'), scale)
+          gl.uniform1i(uniform('imageMinified'), Number(mode === 'minified'))
         } else {
           configureEffect(layer, current)
         }

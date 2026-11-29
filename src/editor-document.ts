@@ -406,7 +406,9 @@ export function createEditorDocument(storage?: EditorStorage) {
       commit(({ layers, selectedLayerId }) => {
         const selectedIndex = layers.findIndex((candidate) => candidate.id === selectedLayerId)
         const index = selectedIndex === -1 ? layers.length : selectedIndex + 1
-        return { layers: layers.toSpliced(index, 0, layer), selectedLayerId: id }
+        const nextLayers = layers.slice()
+        nextLayers.splice(index, 0, layer)
+        return { layers: nextLayers, selectedLayerId: id }
       })
       return id
     },
@@ -463,11 +465,10 @@ export function createEditorDocument(storage?: EditorStorage) {
       const index = state.layers.findIndex((layer) => layer.id === id)
       const layer = state.layers[index]
       if (!pixels || layer?.kind !== 'image' || layer.pixels !== null) return false
+      const layers = state.layers.slice()
+      layers[index] = { ...layer, image, pixels }
       gesture = 'idle'
-      commit({
-        canvas: state.canvas ?? { width: image.width, height: image.height },
-        layers: state.layers.with(index, { ...layer, image, pixels }),
-      })
+      commit({ canvas: state.canvas ?? { width: image.width, height: image.height }, layers })
       return true
     },
     newCanvas() {

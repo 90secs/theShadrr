@@ -3,7 +3,7 @@ import { version } from '../package.json'
 import { createEditorDocument, imageExportAvailability, isImageLayer, maxImageDimension, type EditorDocument } from './editor-document'
 import { loadLocalImage } from './local-image'
 import { CanvasPreview, type PreviewStatus } from './CanvasPreview'
-import { LayerStack, EffectParameters } from './EffectPanels'
+import { LayerStack, LayerParameters } from './EffectPanels'
 import { ExportControls } from './ExportControls'
 import './App.css'
 
@@ -137,12 +137,12 @@ function Workspace({ document }: { document: EditorDocument }) {
             </div>}
           </div>
           {busy && <p className="import-message" role="status">正在本地读取并处理图片…</p>}
-          {importErrors.length > 0 && <p className="import-message error" role="alert">{importErrors.join('\n')}</p>}
+          {importErrors.length > 0 && <p className="import-message error" role="alert" tabIndex={0}>{importErrors.join('\n')}</p>}
           {availability.missingImages && <p className="import-message" id={exportNoticeId} role="status">{availability.reason}</p>}
           {resizedImages.length > 0 && <p className="import-message" role="status">{resizedImages.map((image) => `${image.name} 的原图 ${image.originalWidth} × ${image.originalHeight} 超过最长边 ${maxImageDimension}px，已在本地缩小为 ${image.width} × ${image.height}。`).join('\n')}{images.length === 1 && image && canvas?.width === image.width && canvas.height === image.height && '导出将基于缩小后的图片。'}</p>}
           <div className="canvas-footer"><span className="image-name">{image ? `${image.name} · ${dimensions}` : dimensions ?? '尚未导入图片'}</span>{canvas && <button disabled={busy} onClick={() => fileInput.current?.click()}>＋ 导入图片</button>}<span>原图与处理均留在本机</span></div>
         </section>
-        <EffectParameters document={document} />
+        <LayerParameters document={document} />
       </main>
       <footer className="statusbar"><span role="status"><i /> {busy ? '正在本地读取并处理图片…' : previewStatus === 'processing' ? '正在本地处理效果链…' : previewStatus === 'error' ? '预览处理失败，请查看提示' : '实验室就绪'}</span><span>LOCAL IMAGE LAB <b>v{version}</b></span></footer>
     </div>

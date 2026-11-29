@@ -2,18 +2,9 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { launchBrowser, previewUrl } from './v03-browser.mjs'
 
-const { chromium } = await import(process.argv[2] || 'playwright')
-const previewUrl = process.env.PREVIEW_URL || 'http://127.0.0.1:5174'
-const launchOptions = {
-  headless: true,
-  ...(process.env.BROWSER_EXECUTABLE_PATH && { executablePath: process.env.BROWSER_EXECUTABLE_PATH }),
-}
-
-const browser = await chromium.launch({
-  ...launchOptions,
-  args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
-})
+const browser = await launchBrowser()
 try {
   const page = await browser.newPage({ viewport: { width: 1023, height: 768 } })
   const errors = []
@@ -34,7 +25,7 @@ try {
   await browser.close()
 }
 
-const unsupportedBrowser = await chromium.launch({ ...launchOptions, args: ['--disable-webgl'] })
+const unsupportedBrowser = await launchBrowser(['--disable-webgl'])
 try {
   const page = await unsupportedBrowser.newPage({ viewport: { width: 1024, height: 768 } })
   await page.goto(previewUrl)

@@ -1,13 +1,9 @@
 // Run against Vite production preview. Optional first argument: Playwright module URL.
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { launchBrowser, previewUrl } from './v03-browser.mjs'
 
-const { chromium } = await import(process.argv[2] || 'playwright')
-const browser = await chromium.launch({
-  headless: true,
-  ...(process.env.BROWSER_EXECUTABLE_PATH && { executablePath: process.env.BROWSER_EXECUTABLE_PATH }),
-  args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
-})
+const browser = await launchBrowser()
 
 try {
   const page = await browser.newPage({ viewport: { width: 1024, height: 768 }, deviceScaleFactor: 2 })
@@ -22,7 +18,7 @@ try {
       return drawArrays.apply(this, args)
     }
   })
-  await page.goto(process.env.PREVIEW_URL || 'http://127.0.0.1:5174')
+  await page.goto(previewUrl)
   assert.equal(await page.evaluate(() => Boolean(document.createElement('canvas').getContext('webgl2'))), true)
 
   const files = await page.evaluate(() => [
