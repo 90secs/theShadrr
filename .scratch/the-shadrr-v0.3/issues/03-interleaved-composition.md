@@ -1,6 +1,6 @@
 # 03 · 图像与效果混排及合成导出
 
-Status: ready-for-agent
+Status: resolved
 
 **Blocked by:** 02
 
