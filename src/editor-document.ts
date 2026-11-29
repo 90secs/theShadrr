@@ -26,13 +26,36 @@ export interface ImageMetadata {
   readonly originalHeight: number
 }
 
-export interface EffectLayer {
+interface LayerComposition {
   readonly id: string
-  readonly type: EffectType
-  readonly parameters: Readonly<Record<string, ParameterValue>>
   readonly visible: boolean
   readonly opacity: number
   readonly blendMode: BlendMode
+}
+
+export interface EffectLayer extends LayerComposition {
+  readonly kind: 'effect'
+  readonly type: EffectType
+  readonly parameters: Readonly<Record<string, ParameterValue>>
+}
+
+export interface ImageLayer extends LayerComposition {
+  readonly kind: 'image'
+  readonly image: ImageMetadata
+  /** Session-only source pixels, shared by reference with history snapshots. */
+  readonly pixels: HTMLCanvasElement | null
+}
+
+export type Layer = EffectLayer | ImageLayer
+
+export const isImageLayer = (layer: Layer): layer is ImageLayer => layer.kind === 'image'
+export const isEffectLayer = (layer: Layer): layer is EffectLayer => layer.kind === 'effect'
+export const isVisibleImageLayer = (layer: Layer): layer is ImageLayer =>
+  isImageLayer(layer) && layer.visible && layer.opacity > 0
+
+export interface CanvasSize {
+  readonly width: number
+  readonly height: number
 }
 
 export interface CanvasView {
@@ -44,10 +67,9 @@ export interface EditorDocumentState {
   readonly needsImageReimport: boolean
   readonly canUndo: boolean
   readonly canRedo: boolean
-  readonly image: ImageMetadata | null
-  /** Ephemeral local pixels; never persist with document settings. */
-  readonly imagePixels: HTMLCanvasElement | null
-  readonly layers: readonly EffectLayer[]
+  readonly canvas: CanvasSize | null
+  /** Layers run from the back of the canvas to the front. */
+  readonly layers: readonly Layer[]
   readonly selectedLayerId: string | null
   readonly view: CanvasView
   readonly exportSettings: { readonly format: ImageFormat; readonly quality: number }
@@ -55,6 +77,21 @@ export interface EditorDocumentState {
 
 export const editorStorageKey = 'theShadrr.editor.v1'
 type EditorStorage = Pick<Storage, 'getItem' | 'setItem'>
+type SavedEffectLayer = Omit<EffectLayer, 'kind'>
+type SavedDocument = Pick<EditorDocumentState, 'selectedLayerId' | 'view' | 'needsImageReimport'> & {
+  version: 1
+  layers: SavedEffectLayer[]
+}
+
+// History compares source canvases by reference and other state by value.
+const omitPixels = (key: string, value: unknown) => key === 'pixels' ? undefined : value
+
+function sameLayerPixels(current: readonly Layer[], next: readonly Layer[]) {
+  return current === next || current.every((layer, index) => {
+    const replacement = next[index]
+    return layer.kind === 'effect' || (replacement?.kind === 'image' && layer.pixels === replacement.pixels)
+  })
+}
 
 /** The shared document boundary for UI, rendering, and behavioral tests. */
 export function createEditorDocument(storage?: EditorStorage) {
@@ -62,8 +99,7 @@ export function createEditorDocument(storage?: EditorStorage) {
     needsImageReimport: false,
     canUndo: false,
     canRedo: false,
-    image: null,
-    imagePixels: null,
+    canvas: null,
     layers: [],
     selectedLayerId: null,
     view: { zoom: 1, pan: { x: 0, y: 0 } },
@@ -74,7 +110,7 @@ export function createEditorDocument(storage?: EditorStorage) {
     try {
       const saved = storage.getItem(editorStorageKey)
       if (saved) {
-        const data = JSON.parse(saved) as Pick<EditorDocumentState, 'layers' | 'selectedLayerId' | 'view' | 'needsImageReimport'> & { version: number }
+        const data = JSON.parse(saved) as SavedDocument
         if (data.version !== 1 || !Array.isArray(data.layers) || typeof data.needsImageReimport !== 'boolean') throw new Error('Invalid saved document')
         const ids = new Set<string>()
         const layers = data.layers.map((layer): EffectLayer => {
@@ -88,7 +124,7 @@ export function createEditorDocument(storage?: EditorStorage) {
           validator.updateParameters(id, layer.parameters)
           validator.setLayerOpacity(id, layer.opacity)
           validator.setLayerBlendMode(id, layer.blendMode)
-          return { ...validator.getSnapshot().layers[0], id: layer.id, visible: layer.visible }
+          return { ...validator.getSnapshot().layers.find(isEffectLayer)!, id: layer.id, visible: layer.visible }
         })
         if (data.selectedLayerId !== null && !ids.has(data.selectedLayerId)) throw new Error('Invalid saved selection')
         const validator = createEditorDocument()
@@ -98,7 +134,16 @@ export function createEditorDocument(storage?: EditorStorage) {
     } catch { /* Local storage may be unavailable; editing still works. */ }
     store.subscribe((state) => {
       try {
-        storage.setItem(editorStorageKey, JSON.stringify({ version: 1, layers: state.layers, selectedLayerId: state.selectedLayerId, view: state.view, needsImageReimport: state.image !== null || state.needsImageReimport }))
+        // Keep the 0.2 storage format until layered document recovery is available.
+        const effects = state.layers.filter(isEffectLayer)
+        const data: SavedDocument = {
+          version: 1,
+          layers: effects.map(({ id, type, parameters, visible, opacity, blendMode }) => ({ id, type, parameters, visible, opacity, blendMode })),
+          selectedLayerId: effects.find(({ id }) => id === state.selectedLayerId)?.id ?? null,
+          view: state.view,
+          needsImageReimport: state.layers.some(isImageLayer) || state.needsImageReimport,
+        }
+        storage.setItem(editorStorageKey, JSON.stringify(data))
       } catch { /* Quota or privacy settings must not interrupt editing. */ }
     })
   }
@@ -109,8 +154,7 @@ export function createEditorDocument(storage?: EditorStorage) {
   const commit = (patch: Partial<EditorDocumentState> | ((state: EditorDocumentState) => Partial<EditorDocumentState>)) => {
     const current = store.getState()
     const next = { ...current, ...(typeof patch === 'function' ? patch(current) : patch) }
-    // Pixels are immutable local canvases; compare their identity, never serialize them.
-    if (current.imagePixels === next.imagePixels && JSON.stringify({ ...current, imagePixels: null }) === JSON.stringify({ ...next, imagePixels: null })) return
+    if (sameLayerPixels(current.layers, next.layers) && JSON.stringify(current, omitPixels) === JSON.stringify(next, omitPixels)) return
     if (gesture !== 'recorded') {
       past.push(current)
       if (past.length > 50) past.shift()
@@ -122,12 +166,16 @@ export function createEditorDocument(storage?: EditorStorage) {
 
   const requireLayer = (id: string) => {
     const layer = store.getState().layers.find((candidate) => candidate.id === id)
-    if (!layer) throw new Error('效果层不存在。')
+    if (!layer) throw new Error('图层不存在。')
     return layer
   }
-  const updateLayer = (id: string, patch: Partial<EffectLayer>) => {
-    requireLayer(id)
-    commit((state) => ({ layers: state.layers.map((layer) => layer.id === id ? { ...layer, ...patch } : layer) }))
+  const requireEffect = (id: string) => {
+    const layer = requireLayer(id)
+    if (layer.kind !== 'effect') throw new Error('请选择效果层。')
+    return layer
+  }
+  const replaceLayer = (layer: Layer) => {
+    commit((state) => ({ layers: state.layers.map((candidate) => candidate.id === layer.id ? layer : candidate) }))
   }
 
   return {
@@ -142,14 +190,15 @@ export function createEditorDocument(storage?: EditorStorage) {
     },
     prepareExport() {
       const state = store.getState()
-      if (!state.image) throw new Error('请先导入图片。')
+      const source = state.layers.find(isVisibleImageLayer)
+      if (!source) throw new Error('请先显示或导入图片。')
       const { format, quality } = state.exportSettings
       return {
         state,
         mimeType: format === 'jpg' ? 'image/jpeg' : `image/${format}`,
         quality: format === 'png' ? undefined : quality,
         background: format === 'jpg' ? '#ffffff' : null,
-        filename: `${state.image.name.replace(/\.[^.]+$/, '') || 'image'}-theshadrr.${format}`,
+        filename: `${source.image.name.replace(/\.[^.]+$/, '') || 'image'}-theshadrr.${format}`,
       }
     },
     undo() {
@@ -169,7 +218,7 @@ export function createEditorDocument(storage?: EditorStorage) {
     addEffect(type: EffectType) {
       if (type !== 'noise' && type !== 'halftone' && type !== 'color-map' && type !== 'mesh-gradient' && type !== 'pixel-stretch' && type !== 'gaussian-blur' && type !== 'ordered-dither' && type !== 'rgb-channel-offset') throw new Error('此效果尚未提供。')
       const id = crypto.randomUUID()
-      const layer: EffectLayer = { id, type, parameters: defaultsFor(type), visible: true, opacity: 1, blendMode: 'normal' }
+      const layer: EffectLayer = { id, kind: 'effect', type, parameters: defaultsFor(type), visible: true, opacity: 1, blendMode: 'normal' }
       commit((state) => ({ layers: [...state.layers, layer], selectedLayerId: id }))
       return id
     },
@@ -180,14 +229,16 @@ export function createEditorDocument(storage?: EditorStorage) {
     moveLayer(id: string, index: number) {
       const layer = requireLayer(id)
       const current = store.getState().layers
-      if (!Number.isInteger(index) || index < 0 || index >= current.length) throw new RangeError('无效的效果层位置。')
+      if (!Number.isInteger(index) || index < 0 || index >= current.length) throw new RangeError('无效的图层位置。')
+      // The single-image renderer takes its source from the bottom of the stack.
+      if (layer.kind === 'image' || current[index].kind === 'image') return
       const layers = current.filter((candidate) => candidate.id !== id)
       layers.splice(index, 0, layer)
       commit({ layers })
     },
-    setLayerVisible(id: string, visible: boolean) { updateLayer(id, { visible }) },
+    setLayerVisible(id: string, visible: boolean) { replaceLayer({ ...requireLayer(id), visible }) },
     updateParameters(id: string, parameters: Readonly<Record<string, ParameterValue>>) {
-      const layer = requireLayer(id)
+      const layer = requireEffect(id)
       for (const [key, value] of Object.entries(parameters)) {
         const valid = layer.type === 'ordered-dither' ? (
           key === 'mode' ? value === 'color' || value === 'monochrome'
@@ -226,19 +277,19 @@ export function createEditorDocument(storage?: EditorStorage) {
                 : key === 'seed' && Number.isInteger(value) && value >= 0 && value <= 999999)
         if (!valid) throw new RangeError(layer.type === 'ordered-dither' ? '无效的有序抖动参数。' : layer.type === 'gaussian-blur' ? '模糊半径必须在 0 到 64 像素之间。' : layer.type === 'rgb-channel-offset' ? 'RGB 通道偏移的方向须为 0 到 360 的整数，距离须为 0 到 128 的整数。' : layer.type === 'pixel-stretch' ? '无效的像素拉伸参数。' : layer.type === 'mesh-gradient' ? '网格渐变需要 2 至 5 个有效颜色点，位置与模糊度在 0 到 1 之间。' : layer.type === 'color-map' ? '无效的色彩映射参数。' : layer.type === 'halftone' ? '无效的半调参数。' : '无效的噪点参数。')
       }
-      updateLayer(id, { parameters: { ...layer.parameters, ...structuredClone(parameters) } })
+      replaceLayer({ ...layer, parameters: { ...layer.parameters, ...structuredClone(parameters) } })
     },
     resetLayerParameters(id: string) {
-      const layer = requireLayer(id)
-      updateLayer(id, { parameters: defaultsFor(layer.type) })
+      const layer = requireEffect(id)
+      replaceLayer({ ...layer, parameters: defaultsFor(layer.type) })
     },
     setLayerOpacity(id: string, opacity: number) {
       if (!Number.isFinite(opacity) || opacity < 0 || opacity > 1) throw new RangeError('不透明度必须在 0 到 1 之间。')
-      updateLayer(id, { opacity })
+      replaceLayer({ ...requireLayer(id), opacity })
     },
     setLayerBlendMode(id: string, blendMode: BlendMode) {
       if (!blendModes.includes(blendMode)) throw new RangeError('不支持此混合模式。')
-      updateLayer(id, { blendMode })
+      replaceLayer({ ...requireLayer(id), blendMode })
     },
     removeLayer(id: string) {
       requireLayer(id)
@@ -256,17 +307,29 @@ export function createEditorDocument(storage?: EditorStorage) {
       }
       const scale = Math.min(1, 4096 / Math.max(input.width, input.height))
       const image: ImageMetadata = { ...input, format: input.format, width: Math.max(1, Math.round(input.width * scale)), height: Math.max(1, Math.round(input.height * scale)), originalWidth: input.width, originalHeight: input.height }
-      let imagePixels: HTMLCanvasElement | null = null
+      let pixels: HTMLCanvasElement | null = null
       if (source) {
-        imagePixels = globalThis.document.createElement('canvas')
-        imagePixels.width = image.width
-        imagePixels.height = image.height
-        const context = imagePixels.getContext('2d')
+        pixels = globalThis.document.createElement('canvas')
+        pixels.width = image.width
+        pixels.height = image.height
+        const context = pixels.getContext('2d')
         if (!context) throw new Error('无法创建本地图像，请重试或更换浏览器。')
         context.imageSmoothingQuality = 'high'
         context.drawImage(source, 0, 0, image.width, image.height)
       }
-      commit({ image, imagePixels, needsImageReimport: false, view: { zoom: 1, pan: { x: 0, y: 0 } } })
+      const state = store.getState()
+      const previous = state.layers.find(isImageLayer)
+      const layer: ImageLayer = previous
+        ? { ...previous, image, pixels }
+        : { id: crypto.randomUUID(), kind: 'image', image, pixels, visible: true, opacity: 1, blendMode: 'normal' }
+      commit({
+        canvas: state.canvas ?? { width: image.width, height: image.height },
+        layers: previous ? state.layers.map((entry) => entry.id === previous.id ? layer : entry) : [layer, ...state.layers],
+        selectedLayerId: layer.id,
+        needsImageReimport: false,
+        view: { zoom: 1, pan: { x: 0, y: 0 } },
+      })
+      return layer.id
     },
     setView(view: CanvasView) {
       if (!Number.isFinite(view.zoom) || view.zoom <= 0 ||

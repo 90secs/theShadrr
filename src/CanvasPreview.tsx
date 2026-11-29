@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import type { EditorDocument, EditorDocumentState, MeshPoint } from './editor-document'
+import { isVisibleImageLayer, type CanvasSize, type CanvasView, type EditorDocument, type EditorDocumentState, type EffectLayer, type MeshPoint } from './editor-document'
 import { createEffectRenderer } from './effect-renderer'
 
-function imageRect(state: EditorDocumentState, width: number, height: number) {
-  const image = state.image!
-  const fit = Math.min((width - 48) / image.width, (height - 48) / image.height, 1)
-  const scale = Math.max(0.001, fit) * state.view.zoom
-  const w = image.width * scale, h = image.height * scale
-  return { x: (width - w) / 2 + state.view.pan.x, y: (height - h) / 2 + state.view.pan.y, w, h }
+function canvasRect(size: CanvasSize, view: CanvasView, width: number, height: number) {
+  const fit = Math.min((width - 48) / size.width, (height - 48) / size.height, 1)
+  const scale = Math.max(0.001, fit) * view.zoom
+  const w = size.width * scale, h = size.height * scale
+  return { x: (width - w) / 2 + view.pan.x, y: (height - h) / 2 + view.pan.y, w, h }
 }
-const selectedMesh = (state: EditorDocumentState) => state.layers.find((layer) => layer.id === state.selectedLayerId && layer.type === 'mesh-gradient' && layer.visible)
+const selectedMesh = (state: EditorDocumentState) => state.layers.find((layer): layer is EffectLayer =>
+  layer.kind === 'effect' && layer.id === state.selectedLayerId && layer.type === 'mesh-gradient' && layer.visible)
+const hasVisiblePixels = (state: EditorDocumentState) => Boolean(state.layers.find(isVisibleImageLayer)?.pixels)
 
 export type PreviewStatus = 'ready' | 'processing' | 'error'
 
@@ -37,13 +38,17 @@ export function CanvasPreview({ document, onStatusChange }: { document: EditorDo
       canvas.width = Math.round(width * ratio)
       canvas.height = Math.round(height * ratio)
       const context = canvas.getContext('2d')
-      if (!context || !state.image || !state.imagePixels) { onStatusChange('ready'); return }
+      if (!context || !state.canvas) { onStatusChange('ready'); return }
       context.scale(ratio, ratio)
-      const rect = imageRect(state, width, height)
+      const rect = canvasRect(state.canvas, state.view, width, height)
       try {
         const rendered = renderer.render(state)
         if (rendered) context.drawImage(rendered, rect.x, rect.y, rect.w, rect.h)
-        const mesh = selectedMesh(state)
+        else {
+          context.strokeStyle = '#a5af9e'
+          context.strokeRect(rect.x, rect.y, rect.w, rect.h)
+        }
+        const mesh = rendered && selectedMesh(state)
         if (mesh) (mesh.parameters.points as readonly MeshPoint[]).forEach((point, index) => {
           const x = rect.x + point.x * rect.w, y = rect.y + point.y * rect.h
           context.beginPath(); context.arc(x, y, 13, 0, Math.PI * 2)
@@ -63,7 +68,7 @@ export function CanvasPreview({ document, onStatusChange }: { document: EditorDo
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(() => {
         const state = document.getSnapshot()
-        if (!processing && state.imagePixels && (state.imagePixels !== renderedState?.imagePixels || state.layers !== renderedState?.layers)) {
+        if (!processing && hasVisiblePixels(state) && (state.canvas !== renderedState?.canvas || state.layers !== renderedState?.layers)) {
           // Paint the real pending state before blocking GPU work. A second frame
           // leaves a paint opportunity; cached pan/zoom redraws need no busy state.
           flushSync(() => onStatusChange('processing'))
@@ -85,9 +90,9 @@ export function CanvasPreview({ document, onStatusChange }: { document: EditorDo
       drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY }
       const state = document.getSnapshot()
       const mesh = selectedMesh(state)
-      if (state.image && mesh) {
+      if (state.canvas && hasVisiblePixels(state) && mesh) {
         const bounds = event.currentTarget.getBoundingClientRect()
-        const rect = imageRect(state, bounds.width, bounds.height)
+        const rect = canvasRect(state.canvas, state.view, bounds.width, bounds.height)
         const points = mesh.parameters.points as readonly MeshPoint[]
         const point = points.findLastIndex((point) => Math.hypot(event.clientX - bounds.left - rect.x - point.x * rect.w, event.clientY - bounds.top - rect.y - point.y * rect.h) <= 16)
         if (point >= 0) drag.current = { ...drag.current, layerId: mesh.id, point }
@@ -100,9 +105,9 @@ export function CanvasPreview({ document, onStatusChange }: { document: EditorDo
       if (previous.layerId && previous.point !== undefined) {
         const state = document.getSnapshot()
         const mesh = selectedMesh(state)
-        if (!state.image || mesh?.id !== previous.layerId) { endDrag(); return }
+        if (!state.canvas || !hasVisiblePixels(state) || mesh?.id !== previous.layerId) { endDrag(); return }
         const bounds = event.currentTarget.getBoundingClientRect()
-        const rect = imageRect(state, bounds.width, bounds.height)
+        const rect = canvasRect(state.canvas, state.view, bounds.width, bounds.height)
         const clamp = (value: number) => Math.max(0, Math.min(1, value))
         document.updateParameters(mesh.id, { points: (mesh.parameters.points as readonly MeshPoint[]).map((point, i) => i === previous.point ? { ...point, x: clamp((event.clientX - bounds.left - rect.x) / rect.w), y: clamp((event.clientY - bounds.top - rect.y) / rect.h) } : point) })
         return

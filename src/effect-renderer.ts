@@ -1,4 +1,4 @@
-import { blendModes, type EditorDocumentState, type MeshPoint } from './editor-document'
+import { blendModes, isVisibleImageLayer, type EditorDocumentState, type MeshPoint } from './editor-document'
 
 const vertexSource = `#version 300 es
 out vec2 uv;
@@ -243,17 +243,22 @@ export function createEffectRenderer() {
   } catch (error) { dispose(); throw error }
   const uniform = (name: string) => gl.getUniformLocation(program!, name)
   let previousPixels: HTMLCanvasElement | null = null
+  let previousOpacity = 1
+  let positionedSource: HTMLCanvasElement | null = null
   let previousLayers: EditorDocumentState['layers'] | null = null
   let allocated = false
 
   return {
     dispose,
     render(state: EditorDocumentState) {
-      if (!state.imagePixels || !state.image) return null
+      const image = state.layers.find(isVisibleImageLayer)
+      const pixels = image?.pixels
+      if (!pixels || !state.canvas) return null
       if (gl.isContextLost()) throw new Error('WebGL 2 上下文已丢失，请刷新页面并重新导入图片。')
-      if (state.imagePixels === previousPixels && state.layers === previousLayers) return canvas
-      const { width, height } = state.image
-      if (!allocated || canvas.width !== width || canvas.height !== height) {
+      const { width, height } = state.canvas
+      const canvasChanged = !allocated || canvas.width !== width || canvas.height !== height
+      if (!canvasChanged && pixels === previousPixels && state.layers === previousLayers) return canvas
+      if (canvasChanged) {
         canvas.width = width
         canvas.height = height
         gl.activeTexture(gl.TEXTURE0)
@@ -270,17 +275,32 @@ export function createEffectRenderer() {
       gl.viewport(0, 0, width, height)
       gl.activeTexture(gl.TEXTURE0)
       gl.bindTexture(gl.TEXTURE_2D, textures[0])
-      if (state.imagePixels !== previousPixels) {
+      if (canvasChanged || pixels !== previousPixels || image.opacity !== previousOpacity) {
+        let source = pixels
+        // Adapt a replacement of a different size to the established canvas.
+        if (pixels.width !== width || pixels.height !== height || image.opacity !== 1) {
+          positionedSource ??= document.createElement('canvas')
+          positionedSource.width = width
+          positionedSource.height = height
+          const context = positionedSource.getContext('2d')
+          if (!context) throw new Error('无法创建本地图像，请重试或更换浏览器。')
+          const scale = Math.min(1, width / pixels.width, height / pixels.height)
+          const sourceWidth = pixels.width * scale, sourceHeight = pixels.height * scale
+          context.globalAlpha = image.opacity
+          context.imageSmoothingQuality = 'high'
+          context.drawImage(pixels, (width - sourceWidth) / 2, (height - sourceHeight) / 2, sourceWidth, sourceHeight)
+          source = positionedSource
+        }
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true)
         gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, state.imagePixels)
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source)
       }
       gl.uniform1i(uniform('source'), 0)
       gl.uniform2f(uniform('resolution'), width, height)
       let current = textures[0]
       let pass = 0
       for (const layer of state.layers) {
-        if (!layer.visible || layer.opacity === 0) continue
+        if (layer.kind !== 'effect' || !layer.visible || layer.opacity === 0) continue
         if (layer.type !== 'noise' && layer.type !== 'halftone' && layer.type !== 'color-map' && layer.type !== 'mesh-gradient' && layer.type !== 'pixel-stretch' && layer.type !== 'gaussian-blur' && layer.type !== 'ordered-dither' && layer.type !== 'rgb-channel-offset') throw new Error('此效果尚未提供。')
         if (layer.type === 'gaussian-blur') {
           gl.uniform1i(uniform('effect'), 6)
@@ -352,7 +372,8 @@ export function createEffectRenderer() {
       gl.bindTexture(gl.TEXTURE_2D, current)
       gl.uniform1i(uniform('effect'), 0)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
-      previousPixels = state.imagePixels
+      previousPixels = pixels
+      previousOpacity = image.opacity
       previousLayers = state.layers
       return canvas
     },

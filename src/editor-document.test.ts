@@ -1,5 +1,52 @@
 import { describe, expect, it } from 'vitest'
-import { createEditorDocument, editorStorageKey } from './editor-document'
+import { createEditorDocument, editorStorageKey, isEffectLayer, isImageLayer, type EditorDocument } from './editor-document'
+
+const effectLayers = (document: EditorDocument) => document.getSnapshot().layers.filter(isEffectLayer)
+
+it('creates a fixed canvas and selects the new image beneath existing effects', () => {
+  const document = createEditorDocument()
+  const effectId = document.addEffect('noise')
+  const imageId = document.importImage({ name: 'poster.png', format: 'png', width: 240, height: 160 })
+
+  expect(document.getSnapshot()).toMatchObject({
+    canvas: { width: 240, height: 160 },
+    selectedLayerId: imageId,
+    layers: [
+      { kind: 'image', id: imageId, image: { name: 'poster.png' }, visible: true },
+      { kind: 'effect', id: effectId, type: 'noise' },
+    ],
+  })
+})
+
+it('keeps the canvas and effects when the image is hidden or deleted through history', () => {
+  const document = createEditorDocument()
+  const imageId = document.importImage({ name: 'poster.png', format: 'png', width: 240, height: 160 })
+  const effectId = document.addEffect('noise')
+  document.selectLayer(imageId)
+  document.setLayerVisible(imageId, false)
+  expect(() => document.prepareExport()).toThrow()
+
+  document.removeLayer(imageId)
+  expect(document.getSnapshot()).toMatchObject({
+    canvas: { width: 240, height: 160 },
+    layers: [{ id: effectId }],
+    selectedLayerId: effectId,
+  })
+  document.undo()
+  expect(document.getSnapshot()).toMatchObject({
+    canvas: { width: 240, height: 160 },
+    layers: [{ id: imageId, visible: false }, { id: effectId }],
+    selectedLayerId: imageId,
+  })
+  document.undo()
+  expect(document.prepareExport().filename).toBe('poster-theshadrr.png')
+  document.redo()
+  document.redo()
+  expect(document.getSnapshot().layers.map(({ id }) => id)).toEqual([effectId])
+
+  document.importImage({ name: 'replacement.jpg', format: 'jpg', width: 320, height: 80 })
+  expect(document.getSnapshot().canvas).toEqual({ width: 240, height: 160 })
+})
 
 it('prepares full-resolution local exports with format-specific transparency and quality', () => {
   const document = createEditorDocument()
@@ -7,7 +54,7 @@ it('prepares full-resolution local exports with format-specific transparency and
   document.importImage({ name: 'art.source.png', format: 'png', width: 6000, height: 3000 })
   document.addEffect('noise')
   document.setView({ zoom: 0.2, pan: { x: 42, y: 50 } })
-  expect(document.prepareExport()).toMatchObject({ mimeType: 'image/png', background: null, quality: undefined, filename: 'art.source-theshadrr.png', state: { image: { width: 4096, height: 2048 }, layers: [{ type: 'noise' }] } })
+  expect(document.prepareExport()).toMatchObject({ mimeType: 'image/png', background: null, quality: undefined, filename: 'art.source-theshadrr.png', state: { canvas: { width: 4096, height: 2048 }, layers: [{ kind: 'image' }, { type: 'noise' }] } })
   document.setExportSettings({ format: 'jpg', quality: 0.8 })
   expect(document.prepareExport()).toMatchObject({ mimeType: 'image/jpeg', background: '#ffffff', quality: 0.8, filename: 'art.source-theshadrr.jpg' })
   document.setExportSettings({ format: 'webp', quality: 0 })
@@ -38,8 +85,8 @@ it('persists undo and redo results and every supported effect without retaining 
   document.undo()
   expect(createEditorDocument(storage).getSnapshot().layers).toHaveLength(7)
   document.redo()
-  expect(createEditorDocument(storage).getSnapshot().layers).toEqual(document.getSnapshot().layers)
-  expect(storage.getItem(editorStorageKey)).not.toMatch(/secret-file|imagePixels|originalWidth|data:|blob:/)
+  expect(createEditorDocument(storage).getSnapshot().layers).toEqual(effectLayers(document))
+  expect(storage.getItem(editorStorageKey)).not.toMatch(/secret-file|pixels|originalWidth|data:|blob:/)
   const restored = createEditorDocument(storage)
   restored.selectLayer(null)
   expect(createEditorDocument(storage).getSnapshot().needsImageReimport).toBe(true)
@@ -50,9 +97,9 @@ it('keeps editing usable when browser storage is blocked or full', () => {
   const id = document.addEffect('noise')
   document.updateParameters(id, { intensity: 0.9 })
   document.undo()
-  expect(document.getSnapshot().layers[0].parameters.intensity).toBe(0.3)
+  expect(effectLayers(document)[0].parameters.intensity).toBe(0.3)
   document.redo()
-  expect(document.getSnapshot().layers[0].parameters.intensity).toBe(0.9)
+  expect(effectLayers(document)[0].parameters.intensity).toBe(0.9)
 })
 
 it('ignores corrupt, obsolete and invalid saved documents and allows fresh editing', () => {
@@ -87,16 +134,16 @@ it('recovers the latest ordered effects and settings without the original image 
   document.setLayerVisible(noise, false)
   document.setLayerOpacity(noise, 0.4)
   document.setLayerBlendMode(noise, 'screen')
-  document.moveLayer(mesh, 0)
+  document.moveLayer(mesh, 1)
   document.selectLayer(noise)
   document.setView({ zoom: 2, pan: { x: 15, y: -20 } })
   const restored = createEditorDocument(storage)
   expect(restored.getSnapshot()).toMatchObject({
-    layers: document.getSnapshot().layers, selectedLayerId: noise, view: document.getSnapshot().view,
-    image: null, imagePixels: null, needsImageReimport: true, canUndo: false, canRedo: false,
+    layers: effectLayers(document), selectedLayerId: noise, view: document.getSnapshot().view,
+    canvas: null, needsImageReimport: true, canUndo: false, canRedo: false,
   })
   restored.importImage({ name: 'again.png', format: 'png', width: 200, height: 100 })
-  expect(restored.getSnapshot().layers).toEqual(document.getSnapshot().layers)
+  expect(effectLayers(restored)).toEqual(effectLayers(document))
   expect(restored.getSnapshot().needsImageReimport).toBe(false)
 })
 
@@ -141,13 +188,13 @@ it('keeps the latest 50 undo states and safely stops at both history ends', () =
   const id = document.addEffect('noise')
   for (let seed = 2; seed <= 61; seed++) document.updateParameters(id, { seed })
   for (let i = 0; i < 50; i++) document.undo()
-  expect(document.getSnapshot().layers[0].parameters.seed).toBe(11)
+  expect(effectLayers(document)[0].parameters.seed).toBe(11)
   expect(document.getSnapshot().canUndo).toBe(false)
   const oldest = document.getSnapshot()
   document.undo()
   expect(document.getSnapshot()).toBe(oldest)
   for (let i = 0; i < 50; i++) document.redo()
-  expect(document.getSnapshot().layers[0].parameters.seed).toBe(61)
+  expect(effectLayers(document)[0].parameters.seed).toBe(61)
   expect(document.getSnapshot().canRedo).toBe(false)
   const latest = document.getSnapshot()
   document.redo()
@@ -178,19 +225,20 @@ it('preserves redo after no-op or invalid edits and discards it after a new edit
   expect(document.getSnapshot()).toMatchObject({ layers: [], canUndo: false })
 })
 
-it('restores image metadata and canvas view together with effect edits', () => {
+it('undoes and redoes the first image import with the effects and canvas view intact', () => {
   const document = createEditorDocument()
-  document.importImage({ name: 'first.png', format: 'png', width: 100, height: 80 })
-  const id = document.addEffect('noise')
-  document.setView({ zoom: 2, pan: { x: 20, y: -30 } })
-  document.importImage({ name: 'second.jpg', format: 'jpg', width: 240, height: 160 })
+  const effectId = document.addEffect('noise')
+  const previousView = { zoom: 2, pan: { x: 20, y: -30 } }
+  document.setView(previousView)
+  const imageId = document.importImage({ name: 'first.png', format: 'png', width: 100, height: 80 })
   document.undo()
-  expect(document.getSnapshot()).toMatchObject({ image: { name: 'first.png' }, layers: [{ id }], view: { zoom: 2, pan: { x: 20, y: -30 } } })
-  document.undo()
-  expect(document.getSnapshot().view).toEqual({ zoom: 1, pan: { x: 0, y: 0 } })
+  expect(document.getSnapshot()).toMatchObject({ canvas: null, layers: [{ id: effectId }], view: previousView })
   document.redo()
-  document.redo()
-  expect(document.getSnapshot()).toMatchObject({ image: { name: 'second.jpg' }, view: { zoom: 1, pan: { x: 0, y: 0 } } })
+  expect(document.getSnapshot()).toMatchObject({
+    canvas: { width: 100, height: 80 },
+    layers: [{ id: imageId, image: { name: 'first.png' } }, { id: effectId }],
+    view: { zoom: 1, pan: { x: 0, y: 0 } },
+  })
 })
 
 it('validates blur radius atomically, including zero and the maximum radius', () => {
@@ -198,7 +246,7 @@ it('validates blur radius atomically, including zero and the maximum radius', ()
   const id = document.addEffect('gaussian-blur')
   for (const radius of [0, 0.5, 64]) {
     document.updateParameters(id, { radius })
-    expect(document.getSnapshot().layers[0].parameters).toEqual({ radius })
+    expect(effectLayers(document)[0].parameters).toEqual({ radius })
   }
   const before = document.getSnapshot()
   const invalidParameters: Record<string, number | string>[] = [{ radius: -1 }, { radius: 65 }, { radius: NaN }, { radius: Infinity }, { radius: '8' }, { radius: 8, intensity: 1 }]
@@ -235,9 +283,9 @@ describe('Editor Document', () => {
       expect(document.getSnapshot()).toBe(before)
     }
     document.updateParameters(id, { direction: 'vertical', distance: 0, density: 0, seed: 0 })
-    expect(document.getSnapshot().layers[0].parameters).toEqual({ direction: 'vertical', distance: 0, density: 0, seed: 0 })
+    expect(effectLayers(document)[0].parameters).toEqual({ direction: 'vertical', distance: 0, density: 0, seed: 0 })
     document.updateParameters(id, { direction: 'horizontal', distance: 4096, density: 1, seed: 999999 })
-    expect(document.getSnapshot().layers[0].parameters).toEqual({ direction: 'horizontal', distance: 4096, density: 1, seed: 999999 })
+    expect(effectLayers(document)[0].parameters).toEqual({ direction: 'horizontal', distance: 4096, density: 1, seed: 999999 })
   })
   it('adds pixel stretch with defaults and resets it within the shared chain', () => {
     const document = createEditorDocument()
@@ -250,7 +298,7 @@ describe('Editor Document', () => {
     document.setLayerVisible(id, false)
     document.setLayerOpacity(id, 0.4)
     document.setLayerBlendMode(id, 'difference')
-    expect(document.getSnapshot().layers[0].parameters).toEqual({ direction: 'vertical', distance: 300, density: 0.8, seed: 42 })
+    expect(effectLayers(document)[0].parameters).toEqual({ direction: 'vertical', distance: 300, density: 0.8, seed: 42 })
     document.resetLayerParameters(id)
     expect(document.getSnapshot().layers[0]).toMatchObject({ id, parameters: { direction: 'horizontal', distance: 160, density: 0.35, seed: 1 }, visible: false, opacity: 0.4, blendMode: 'difference' })
     expect(document.getSnapshot().layers[1].id).toBe(noise)
@@ -259,7 +307,7 @@ describe('Editor Document', () => {
     const document = createEditorDocument()
     const noise = document.addEffect('noise')
     const id = document.addEffect('mesh-gradient')
-    const defaults = document.getSnapshot().layers[1].parameters
+    const defaults = effectLayers(document)[1].parameters
     const point = { color: '#ff0000', x: 0, y: 1 }
     for (const points of [[], [point], Array(2), Array(6).fill(point), [{ ...point, x: NaN }, point], [{ ...point, x: -0.1 }, point], [{ ...point, y: 2 }, point], [{ ...point, color: 'red' }, point]]) {
       const before = document.getSnapshot()
@@ -271,7 +319,7 @@ describe('Editor Document', () => {
     expect(defaults).toEqual({ points: [{ color: '#172554', x: 0.2, y: 0.25 }, { color: '#a3e635', x: 0.8, y: 0.3 }, { color: '#f5a9cb', x: 0.5, y: 0.8 }], blur: 0.5 })
     document.updateParameters(id, { points, blur: 0 })
     points[0].x = 0.8
-    expect(document.getSnapshot().layers[1].parameters.points).toEqual(Array(5).fill(point))
+    expect(effectLayers(document)[1].parameters.points).toEqual(Array(5).fill(point))
     document.updateParameters(id, { points: [point, { color: '#ABCDEF', x: 1, y: 0 }], blur: 1 })
     document.moveLayer(id, 0)
     document.setLayerVisible(id, false)
@@ -291,16 +339,16 @@ describe('Editor Document', () => {
       expect(document.getSnapshot()).toBe(before)
     }
     document.updateParameters(id, { shadows: '#000000', midtones: '#ABCDEF', highlights: '#ffffff', intensity: 0 })
-    expect(document.getSnapshot().layers[0].parameters).toEqual({ shadows: '#000000', midtones: '#ABCDEF', highlights: '#ffffff', intensity: 0 })
+    expect(effectLayers(document)[0].parameters).toEqual({ shadows: '#000000', midtones: '#ABCDEF', highlights: '#ffffff', intensity: 0 })
     document.updateParameters(id, { intensity: 1 })
-    expect(document.getSnapshot().layers[0].parameters.intensity).toBe(1)
+    expect(effectLayers(document)[0].parameters.intensity).toBe(1)
   })
   it('adds, adjusts and resets color mapping within the shared effect chain', () => {
     const document = createEditorDocument()
     const noise = document.addEffect('noise')
     const id = document.addEffect('color-map')
     expect(document.getSnapshot().selectedLayerId).toBe(id)
-    expect(document.getSnapshot().layers[1]).toEqual({ id, type: 'color-map', parameters: { shadows: '#172554', midtones: '#a3e635', highlights: '#fff7ed', intensity: 1 }, visible: true, opacity: 1, blendMode: 'normal' })
+    expect(document.getSnapshot().layers[1]).toEqual({ id, kind: 'effect', type: 'color-map', parameters: { shadows: '#172554', midtones: '#a3e635', highlights: '#fff7ed', intensity: 1 }, visible: true, opacity: 1, blendMode: 'normal' })
     document.updateParameters(id, { shadows: '#000000', midtones: '#808080', highlights: '#ffffff', intensity: 0.4 })
     document.moveLayer(id, 0)
     document.setLayerVisible(id, false)
@@ -321,16 +369,16 @@ describe('Editor Document', () => {
       expect(document.getSnapshot()).toBe(before)
     }
     document.updateParameters(id, { size: 2, angle: 0, contrast: 0, shape: 'square' })
-    expect(document.getSnapshot().layers[0].parameters).toEqual({ size: 2, angle: 0, contrast: 0, shape: 'square' })
+    expect(effectLayers(document)[0].parameters).toEqual({ size: 2, angle: 0, contrast: 0, shape: 'square' })
     document.updateParameters(id, { size: 64, angle: 180, contrast: 3, shape: 'diamond' })
-    expect(document.getSnapshot().layers[0].parameters).toEqual({ size: 64, angle: 180, contrast: 3, shape: 'diamond' })
+    expect(effectLayers(document)[0].parameters).toEqual({ size: 64, angle: 180, contrast: 3, shape: 'diamond' })
   })
   it('adds halftone with print defaults and resets only its parameters', () => {
     const document = createEditorDocument()
     const noise = document.addEffect('noise')
     const id = document.addEffect('halftone')
     expect(document.getSnapshot().selectedLayerId).toBe(id)
-    expect(document.getSnapshot().layers[1]).toEqual({ id, type: 'halftone', parameters: { size: 8, shape: 'circle', angle: 45, contrast: 1 }, visible: true, opacity: 1, blendMode: 'normal' })
+    expect(document.getSnapshot().layers[1]).toEqual({ id, kind: 'effect', type: 'halftone', parameters: { size: 8, shape: 'circle', angle: 45, contrast: 1 }, visible: true, opacity: 1, blendMode: 'normal' })
     document.updateParameters(id, { size: 16, shape: 'square', angle: 90, contrast: 2 })
     document.setLayerOpacity(id, 0.5)
     document.setLayerBlendMode(id, 'multiply')
@@ -403,7 +451,7 @@ describe('Editor Document', () => {
     const second = document.addEffect('noise')
     expect(first).not.toBe(second)
     expect(document.getSnapshot().layers).toEqual([first, second].map((id) => ({
-      id, type: 'noise', parameters: { intensity: 0.3, size: 1, colored: false, seed: 1 },
+      id, kind: 'effect', type: 'noise', parameters: { intensity: 0.3, size: 1, colored: false, seed: 1 },
       visible: true, opacity: 1, blendMode: 'normal',
     })))
     expect(document.getSnapshot().selectedLayerId).toBe(second)
@@ -430,13 +478,13 @@ describe('Editor Document', () => {
   ])('fits %s × %s within the local editing limit', (width, height, expectedWidth, expectedHeight) => {
     const document = createEditorDocument()
     document.importImage({ name: 'large.png', format: 'png', width, height })
-    expect(document.getSnapshot().image).toEqual({ name: 'large.png', format: 'png', width: expectedWidth, height: expectedHeight, originalWidth: width, originalHeight: height })
+    expect(document.getSnapshot().layers.find(isImageLayer)?.image).toEqual({ name: 'large.png', format: 'png', width: expectedWidth, height: expectedHeight, originalWidth: width, originalHeight: height })
   })
   it.each(['png', 'jpg', 'webp'] as const)('imports a local %s image and resets the preview', (format) => {
     const document = createEditorDocument()
     document.setView({ zoom: 3, pan: { x: 80, y: -40 } })
     document.importImage({ name: 'sample', format, width: 1200, height: 800 })
-    expect(document.getSnapshot().image).toEqual({ name: 'sample', format, width: 1200, height: 800, originalWidth: 1200, originalHeight: 800 })
+    expect(document.getSnapshot().layers.find(isImageLayer)?.image).toEqual({ name: 'sample', format, width: 1200, height: 800, originalWidth: 1200, originalHeight: 800 })
     expect(document.getSnapshot().view).toEqual({ zoom: 1, pan: { x: 0, y: 0 } })
   })
   it('rejects invalid canvas coordinates and zoom without changing the document', () => {
@@ -482,20 +530,20 @@ describe('Editor Document', () => {
   it('keeps a mesh drag and the next edit in separate undo steps', () => {
     const document = createEditorDocument()
     const id = document.addEffect('mesh-gradient')
-    const before = document.getSnapshot().layers[0].parameters.points
+    const before = effectLayers(document)[0].parameters.points
     document.beginGesture()
     for (let step = 1; step <= 60; step++) {
       document.updateParameters(id, { points: [{ color: '#172554', x: step / 100, y: 0.4 }, { color: '#a3e635', x: 0.8, y: 0.3 }] })
     }
     document.endGesture()
-    const after = document.getSnapshot().layers[0].parameters.points
+    const after = effectLayers(document)[0].parameters.points
     document.setLayerOpacity(id, 0.5)
     document.undo()
-    expect(document.getSnapshot().layers[0].parameters.points).toEqual(after)
+    expect(effectLayers(document)[0].parameters.points).toEqual(after)
     document.undo()
-    expect(document.getSnapshot().layers[0].parameters.points).toEqual(before)
+    expect(effectLayers(document)[0].parameters.points).toEqual(before)
     document.redo()
-    expect(document.getSnapshot().layers[0].parameters.points).toEqual(after)
+    expect(effectLayers(document)[0].parameters.points).toEqual(after)
   })
   it('keeps 50 gestures and clears redo only when a gesture changes the document', () => {
     const document = createEditorDocument()
@@ -537,8 +585,7 @@ describe('Editor Document', () => {
       needsImageReimport: false,
       canUndo: false,
       canRedo: false,
-      image: null,
-      imagePixels: null,
+      canvas: null,
       layers: [],
       selectedLayerId: null,
       view: { zoom: 1, pan: { x: 0, y: 0 } },
@@ -552,10 +599,10 @@ it('validates both ordered dither modes and integer bounds without changing hist
   const id = document.addEffect('ordered-dither')
   document.updateParameters(id, { mode: 'monochrome', levels: 2, size: 1 })
   document.updateParameters(id, { mode: 'color', levels: 16, size: 16 })
-  expect(document.getSnapshot().layers[0].parameters).toEqual({ mode: 'color', levels: 16, size: 16 })
+  expect(effectLayers(document)[0].parameters).toEqual({ mode: 'color', levels: 16, size: 16 })
   document.undo()
   const before = document.getSnapshot()
-  expect(before.layers[0].parameters).toEqual({ mode: 'monochrome', levels: 2, size: 1 })
+  expect(before.layers.filter(isEffectLayer)[0].parameters).toEqual({ mode: 'monochrome', levels: 2, size: 1 })
   const invalid: Record<string, number | string | boolean>[] = [
     { mode: 'grayscale' }, { mode: true }, { levels: 1 }, { levels: 17 }, { levels: 4.5 },
     { levels: '4' }, { levels: NaN }, { size: 0 }, { size: 17 }, { size: 1.5 },
@@ -566,7 +613,7 @@ it('validates both ordered dither modes and integer bounds without changing hist
     expect(document.getSnapshot()).toBe(before)
   }
   document.redo()
-  expect(document.getSnapshot().layers[0].parameters).toEqual({ mode: 'color', levels: 16, size: 16 })
+  expect(effectLayers(document)[0].parameters).toEqual({ mode: 'color', levels: 16, size: 16 })
 })
 
 it('restores ordered dither in a saved chain and resets only its parameters', () => {
@@ -600,21 +647,22 @@ describe('RGB channel offset', () => {
     const defaults = { direction: 0, distance: 12 }
     const adjusted = { direction: 360, distance: 128 }
     expect(document.getSnapshot()).toMatchObject({ selectedLayerId: id, layers: [
+      { kind: 'image' },
       { id: noise },
       { id, type: 'rgb-channel-offset', parameters: defaults, visible: true, opacity: 1, blendMode: 'normal' },
     ] })
     document.updateParameters(id, adjusted)
-    document.moveLayer(id, 0)
+    document.moveLayer(id, 1)
     document.setLayerVisible(id, false)
     document.setLayerOpacity(id, 0.4)
     document.setLayerBlendMode(id, 'screen')
-    const configured = { id, type: 'rgb-channel-offset', parameters: adjusted, visible: false, opacity: 0.4, blendMode: 'screen' }
+    const configured = { id, kind: 'effect', type: 'rgb-channel-offset', parameters: adjusted, visible: false, opacity: 0.4, blendMode: 'screen' }
     document.resetLayerParameters(id)
-    expect(document.getSnapshot().layers[0]).toEqual({ ...configured, parameters: defaults })
+    expect(effectLayers(document)[0]).toEqual({ ...configured, parameters: defaults })
     document.undo()
-    expect(document.getSnapshot().layers[0]).toEqual(configured)
+    expect(effectLayers(document)[0]).toEqual(configured)
     document.redo()
-    expect(document.getSnapshot().layers[0].parameters).toEqual(defaults)
+    expect(effectLayers(document)[0].parameters).toEqual(defaults)
     document.undo()
 
     const restored = createEditorDocument(storage)
@@ -623,10 +671,11 @@ describe('RGB channel offset', () => {
     })
     restored.importImage(originalImage)
     expect(restored.prepareExport().state.layers).toEqual(restored.getSnapshot().layers)
+    restored.selectLayer(id)
     restored.removeLayer(id)
-    expect(restored.getSnapshot()).toMatchObject({ selectedLayerId: noise, layers: [{ id: noise }] })
+    expect(restored.getSnapshot()).toMatchObject({ selectedLayerId: noise, layers: [{ kind: 'image' }, { id: noise }] })
     restored.undo()
-    expect(restored.getSnapshot().layers[0]).toEqual(configured)
+    expect(effectLayers(restored)[0]).toEqual(configured)
   })
 
   it('validates integer ranges and rejects invalid updates atomically', () => {
@@ -635,7 +684,7 @@ describe('RGB channel offset', () => {
     document.updateParameters(id, { direction: 360, distance: 128 })
     document.updateParameters(id, { direction: 0, distance: 0 })
     const before = document.getSnapshot()
-    expect(before.layers[0].parameters).toEqual({ direction: 0, distance: 0 })
+    expect(before.layers.filter(isEffectLayer)[0].parameters).toEqual({ direction: 0, distance: 0 })
     for (const direction of [-1, 361, 90.5, NaN, Infinity, '90']) {
       expect(() => document.updateParameters(id, { distance: 12, direction })).toThrow(RangeError)
       expect(document.getSnapshot()).toBe(before)
@@ -647,6 +696,6 @@ describe('RGB channel offset', () => {
     expect(() => document.updateParameters(id, { direction: 90, angle: 90 })).toThrow(RangeError)
     expect(document.getSnapshot()).toBe(before)
     document.undo()
-    expect(document.getSnapshot().layers[0].parameters).toEqual({ direction: 360, distance: 128 })
+    expect(effectLayers(document)[0].parameters).toEqual({ direction: 360, distance: 128 })
   })
 })
