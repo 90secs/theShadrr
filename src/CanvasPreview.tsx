@@ -22,10 +22,15 @@ export type PreviewStatus = 'ready' | 'processing' | 'error'
 export function CanvasPreview({ document, onStatusChange }: { document: EditorDocument; onStatusChange: (status: PreviewStatus) => void }) {
   const [error, setError] = useState('')
   const [spacePressed, setSpacePressed] = useState(false)
+  const [activeDragMode, setActiveDragMode] = useState<PreviewDrag['mode'] | null>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const spaceHeld = useRef(false)
   const drag = useRef<PreviewDrag | null>(null)
-  const endDrag = () => { drag.current = null; document.endGesture() }
+  const endDrag = () => {
+    drag.current = null
+    document.endGesture()
+    setActiveDragMode(null)
+  }
   useEffect(() => {
     const releaseSpace = () => { spaceHeld.current = false; setSpacePressed(false) }
     const onKeyDown = (event: KeyboardEvent) => {
@@ -111,8 +116,8 @@ export function CanvasPreview({ document, onStatusChange }: { document: EditorDo
     schedule()
     return () => { cancelAnimationFrame(frame); unsubscribe(); observer.disconnect(); renderer.dispose(); document.endGesture(); onStatusChange('ready') }
   }, [document, onStatusChange])
-  const cursor = spacePressed ? 'pan-mode' : selectedLayer(document.getSnapshot())?.kind === 'image' ? 'image-mode' : ''
-  return <><canvas ref={canvasRef} className={`image-preview ${cursor}`} tabIndex={0} aria-label="图片预览，拖动选中图像，按住空格拖动平移"
+  const pointerMode = activeDragMode ?? (spacePressed ? 'pan' : selectedLayer(document.getSnapshot())?.kind === 'image' ? 'image' : undefined)
+  return <><canvas ref={canvasRef} className="image-preview" data-pointer-mode={pointerMode} data-dragging={activeDragMode !== null || undefined} tabIndex={0} aria-label="图片预览，拖动选中图像，按住空格拖动平移"
     onPointerDown={(event) => {
       if (event.button !== 0 || drag.current) return
       const state = document.getSnapshot()
@@ -136,6 +141,7 @@ export function CanvasPreview({ document, onStatusChange }: { document: EditorDo
       event.currentTarget.focus({ preventScroll: true })
       document.beginGesture()
       event.currentTarget.setPointerCapture(event.pointerId)
+      setActiveDragMode(drag.current.mode)
     }}
     onPointerMove={(event) => {
       const previous = drag.current
@@ -161,6 +167,13 @@ export function CanvasPreview({ document, onStatusChange }: { document: EditorDo
       if (!mesh || !hasVisibleImagePixels(state)) { endDrag(); return }
       const clamp = (value: number) => Math.max(0, Math.min(1, value))
       document.updateParameters(mesh.id, { points: (mesh.parameters.points as readonly MeshPoint[]).map((point, i) => i === previous.point ? { ...point, x: clamp((event.clientX - bounds.left - rect.x) / rect.w), y: clamp((event.clientY - bounds.top - rect.y) / rect.h) } : point) })
+    }}
+    onBlur={(event) => {
+      // Focusing another control ends the drag before a keyboard edit can start.
+      const pointer = drag.current?.id
+      if (pointer === undefined) return
+      endDrag()
+      if (event.currentTarget.hasPointerCapture(pointer)) event.currentTarget.releasePointerCapture(pointer)
     }}
     onPointerUp={(event) => { if (drag.current?.id === event.pointerId) endDrag() }}
     onPointerCancel={(event) => { if (drag.current?.id === event.pointerId) endDrag() }}

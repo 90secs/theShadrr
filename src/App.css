@@ -54,9 +54,9 @@ h2 { font-size: 13px; font-weight: 600; }
 .compatibility-card p { font-size: 14px; line-height: 1.9; color: #64705e; }
 .canvas-space { overflow: hidden; }
 .image-preview { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; background: repeating-conic-gradient(#e5e8df 0% 25%, #f5f6f1 0% 50%) 50% / 20px 20px; }
-.image-preview.image-mode { cursor: move; }
-.image-preview.pan-mode { cursor: grab; }
-.image-preview.pan-mode:active { cursor: grabbing; }
+.image-preview[data-pointer-mode="image"] { cursor: move; }
+.image-preview[data-pointer-mode="pan"] { cursor: grab; }
+.image-preview[data-pointer-mode="pan"][data-dragging] { cursor: grabbing; }
 .image-preview:focus-visible { outline: 2px solid #183b77; outline-offset: -2px; }
 .view-controls { display: flex; align-items: center; gap: 8px; }
 .view-controls button { padding: 6px 9px; font-size: 10px; }

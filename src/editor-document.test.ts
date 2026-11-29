@@ -92,10 +92,12 @@ it('starts a new canvas as one edit and lets the next import establish its dimen
   const poster = document.importImage({ name: 'poster.png', format: 'png', width: 240, height: 160 })
   const noise = document.addEffect('noise')
   const view = { zoom: 2, pan: { x: 16, y: -8 } }
+  const exportSettings = { format: 'jpg', quality: 0.8 } as const
   document.setView(view)
+  document.setExportSettings(exportSettings)
 
   document.newCanvas()
-  expect(document.getSnapshot()).toMatchObject({ canvas: null, layers: [], selectedLayerId: null, view: { zoom: 1, pan: { x: 0, y: 0 } } })
+  expect(document.getSnapshot()).toMatchObject({ canvas: null, layers: [], selectedLayerId: null, view: { zoom: 1, pan: { x: 0, y: 0 } }, exportSettings })
   document.undo()
   expect(document.getSnapshot()).toMatchObject({ canvas: { width: 240, height: 160 }, layers: [{ id: poster }, { id: noise }], selectedLayerId: noise, view })
   document.redo()

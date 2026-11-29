@@ -3,7 +3,12 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 const { chromium } = await import(process.argv[2] || 'playwright')
-const browser = await chromium.launch({ channel: 'msedge', headless: true })
+const browser = await chromium.launch({
+  headless: true,
+  ...(process.env.BROWSER_EXECUTABLE_PATH
+    ? { executablePath: process.env.BROWSER_EXECUTABLE_PATH, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] }
+    : { channel: 'msedge' }),
+})
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
   const errors = []
@@ -39,8 +44,10 @@ try {
   await settle()
   const bounds = await canvas.boundingBox()
   const panStart = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 }
+  await page.keyboard.down('Space')
   await page.mouse.move(panStart.x, panStart.y); await page.mouse.down()
   await page.mouse.move(panStart.x + 90, panStart.y + 30, { steps: 80 }); await page.mouse.up()
+  await page.keyboard.up('Space')
   assert.deepEqual((await saved()).view.pan, { x: 90, y: 30 })
   await undo.click()
   assert.deepEqual((await saved()).view.pan, { x: 0, y: 0 })
@@ -48,10 +55,12 @@ try {
   assert.deepEqual((await saved()).view.pan, { x: 90, y: 30 })
   await undo.click()
   // A canceled pointer still keeps its visible edits as one gesture.
+  await page.keyboard.down('Space')
   await page.mouse.move(panStart.x, panStart.y); await page.mouse.down()
   await page.mouse.move(panStart.x + 20, panStart.y, { steps: 10 })
   await canvas.dispatchEvent('pointercancel', { pointerId: 1 })
   await page.mouse.up()
+  await page.keyboard.up('Space')
   await page.getByRole('button', { name: '放大预览', exact: true }).click()
   await undo.click()
   assert.equal((await saved()).view.zoom, 1)

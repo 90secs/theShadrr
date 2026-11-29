@@ -78,12 +78,12 @@ function Workspace({ document }: { document: EditorDocument }) {
           <button disabled={!state.canUndo || busy} onClick={() => document.undo()}>↶ 撤销</button>
           <button disabled={!state.canRedo || busy} onClick={() => document.redo()}>↷ 重做</button>
         </div>
-        <ExportControls document={document} importing={busy} />
+        <ExportControls key={canvas ? 'canvas' : 'empty'} document={document} importing={busy} />
       </header>
       <main className="editor" aria-label="图像效果工作台">
         <LayerStack key={canvas ? 'canvas' : 'empty'} document={document} />
         <section className="canvas-panel" aria-labelledby="canvas-title">
-          <div className="canvas-toolbar"><h2 id="canvas-title">画布 <span>/ PREVIEW</span></h2><div className="view-controls"><button disabled={!canvas} onClick={() => zoom(1 / 1.25)} aria-label="缩小预览">−</button><span>{Math.round(state.view.zoom * 100)}%</span><button disabled={!canvas} onClick={() => zoom(1.25)} aria-label="放大预览">＋</button><button disabled={!canvas} onClick={() => document.setView({ zoom: 1, pan: { x: 0, y: 0 } })}>适应画布</button></div></div>
+          <div className="canvas-toolbar"><h2 id="canvas-title">画布 <span>/ PREVIEW</span></h2><div className="view-controls"><button disabled={!canvas} onClick={() => zoom(1 / 1.25)} aria-label="缩小预览">−</button><span>{Math.round(state.view.zoom * 100)}%</span><button disabled={!canvas} onClick={() => zoom(1.25)} aria-label="放大预览">＋</button><button disabled={!canvas} onClick={() => document.resetView()}>适应画布</button></div></div>
           <div className="canvas-space" aria-busy={busy || previewStatus === 'processing'}>
             <span className="coordinate top-left" aria-hidden="true">＋</span><span className="coordinate bottom-right" aria-hidden="true">＋</span>
             {canvas ? <CanvasPreview document={document} onStatusChange={setPreviewStatus} /> : <div className="import-guide">

@@ -387,6 +387,7 @@ export function createEditorDocument(storage?: EditorStorage) {
       gesture = 'idle'
       commit({ canvas: null, layers: [], selectedLayerId: null, view: initialView, needsImageReimport: false })
     },
+    resetView() { commit({ view: initialView }) },
     setView(view: CanvasView) {
       if (!Number.isFinite(view.zoom) || view.zoom <= 0 ||
         !Number.isFinite(view.pan.x) || !Number.isFinite(view.pan.y)) {
