@@ -85,6 +85,12 @@ try {
   await button('有序抖动 ORDERED DITHER').click()
   await top.getByRole('button', { name: 'same.png', exact: true }).click()
   await button('放大预览').click()
+  await page.waitForFunction(() => {
+    const canvas = document.querySelector('canvas.image-preview')
+    // Sample inside the logo at (12, 14) on the centered 96 × 64 canvas at 125%.
+    const pixel = canvas?.getContext('2d').getImageData(canvas.width / 2 - 45, canvas.height / 2 - 22.5, 1, 1).data
+    return pixel?.join(',') === '208,64,64,255'
+  })
   const original = await download()
   const originalPreview = await previewPng()
   const partialColor = await exportPixels(original, [[5, 8]])
@@ -121,7 +127,7 @@ try {
   await reimport(top, logo)
   await restore(top).waitFor({ state: 'detached' })
   assert.deepEqual(await download(), original)
-  assert.equal(await previewPng(), originalPreview, 'fully restored preview matches the original at the saved zoom')
+  await page.waitForFunction((expected) => document.querySelector('canvas.image-preview')?.toDataURL() === expected, originalPreview)
 
   await page.getByRole('slider', { name: '不透明度', exact: true }).fill('0')
   await page.reload()
