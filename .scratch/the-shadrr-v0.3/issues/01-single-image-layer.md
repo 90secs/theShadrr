@@ -1,6 +1,6 @@
 # 01 · 单图成为图层
 
-Status: ready-for-agent
+Status: resolved
 
 **Blocked by:** 无
 
