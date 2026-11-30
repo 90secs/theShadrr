@@ -3,7 +3,12 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 const { chromium } = await import(process.argv[2] || 'playwright')
-const browser = await chromium.launch({ channel: 'msedge', headless: true })
+const browser = await chromium.launch({
+  headless: true,
+  ...(process.env.BROWSER_EXECUTABLE_PATH
+    ? { executablePath: process.env.BROWSER_EXECUTABLE_PATH, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] }
+    : { channel: 'msedge' }),
+})
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
   const errors = []
@@ -26,21 +31,24 @@ try {
     context.fillStyle = gradient; context.fillRect(0, 0, 1024, 768)
     return canvas.toDataURL().split(',')[1]
   })
-  await page.locator('input[type=file]').setInputFiles({ name: 'gestures.png', mimeType: 'image/png', buffer: Buffer.from(fixture, 'base64') })
+  await page.getByLabel('选择本地图片', { exact: true }).setInputFiles({ name: 'gestures.png', mimeType: 'image/png', buffer: Buffer.from(fixture, 'base64') })
   await page.getByText('gestures.png · 1024 × 768', { exact: true }).waitFor()
   const settle = async () => {
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))))
     await page.waitForFunction(() => document.querySelector('.canvas-space')?.getAttribute('aria-busy') === 'false')
   }
-  const saved = () => page.evaluate(() => JSON.parse(localStorage.getItem('theShadrr.editor.v1')))
+  const saved = () => page.evaluate(() => JSON.parse(localStorage.getItem('theShadrr.editor.v2')))
+  const meshPoints = async () => (await saved()).layers.find((layer) => layer.type === 'mesh-gradient').parameters.points
   const undo = page.getByRole('button', { name: '↶ 撤销', exact: true })
   const redo = page.getByRole('button', { name: '↷ 重做', exact: true })
   const canvas = page.locator('canvas.image-preview')
   await settle()
   const bounds = await canvas.boundingBox()
   const panStart = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 }
+  await page.keyboard.down('Space')
   await page.mouse.move(panStart.x, panStart.y); await page.mouse.down()
   await page.mouse.move(panStart.x + 90, panStart.y + 30, { steps: 80 }); await page.mouse.up()
+  await page.keyboard.up('Space')
   assert.deepEqual((await saved()).view.pan, { x: 90, y: 30 })
   await undo.click()
   assert.deepEqual((await saved()).view.pan, { x: 0, y: 0 })
@@ -48,10 +56,12 @@ try {
   assert.deepEqual((await saved()).view.pan, { x: 90, y: 30 })
   await undo.click()
   // A canceled pointer still keeps its visible edits as one gesture.
+  await page.keyboard.down('Space')
   await page.mouse.move(panStart.x, panStart.y); await page.mouse.down()
   await page.mouse.move(panStart.x + 20, panStart.y, { steps: 10 })
   await canvas.dispatchEvent('pointercancel', { pointerId: 1 })
   await page.mouse.up()
+  await page.keyboard.up('Space')
   await page.getByRole('button', { name: '放大预览', exact: true }).click()
   await undo.click()
   assert.equal((await saved()).view.zoom, 1)
@@ -64,17 +74,17 @@ try {
     await settle()
   }
   await add('网格渐变 MESH GRADIENT')
-  const before = (await saved()).layers[0].parameters.points
+  const before = await meshPoints()
   const fit = Math.min((bounds.width - 48) / 1024, (bounds.height - 48) / 768, 1)
   const start = { x: bounds.x + (bounds.width - 1024 * fit) / 2 + before[0].x * 1024 * fit, y: bounds.y + (bounds.height - 768 * fit) / 2 + before[0].y * 768 * fit }
   await page.mouse.move(start.x, start.y); await page.mouse.down()
   await page.mouse.move(start.x + 90, start.y + 30, { steps: 65 }); await page.mouse.up()
-  const after = (await saved()).layers[0].parameters.points
+  const after = await meshPoints()
   assert.notDeepEqual(after, before)
   await undo.click()
-  assert.deepEqual((await saved()).layers[0].parameters.points, before)
+  assert.deepEqual(await meshPoints(), before)
   await redo.click()
-  assert.deepEqual((await saved()).layers[0].parameters.points, after)
+  assert.deepEqual(await meshPoints(), after)
   await add('高斯模糊 GAUSSIAN BLUR')
   await page.getByRole('slider', { name: '模糊半径', exact: true }).fill('64')
   await settle()

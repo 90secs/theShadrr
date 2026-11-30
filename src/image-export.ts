@@ -1,8 +1,10 @@
-import type { EditorDocument } from './editor-document'
+import { imageExportAvailability, type EditorDocument } from './editor-document'
 import { createEffectRenderer } from './effect-renderer'
 
 /** Render a captured document at input resolution, independent of preview framing. */
 export async function encodeImageExport(plan: ReturnType<EditorDocument['prepareExport']>) {
+  const { reason } = imageExportAvailability(plan.state)
+  if (reason) throw new Error(reason)
   const renderer = createEffectRenderer()
   try {
     const rendered = renderer.render(plan.state)

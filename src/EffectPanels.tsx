@@ -1,8 +1,9 @@
-import { useState, useSyncExternalStore } from 'react'
-import { blendModes, type BlendMode, type EditorDocument, type EffectLayer, type MeshPoint } from './editor-document'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { blendModes, type BlendMode, type EditorDocument, type EffectLayer, type ImageLayer, type ImageTransform, type Layer, type MeshPoint } from './editor-document'
 
 const blendLabels: Record<BlendMode, string> = { normal: '正常', multiply: '正片叠底', screen: '滤色', overlay: '叠加', 'soft-light': '柔光', 'hard-light': '强光', 'color-dodge': '颜色减淡', difference: '差值' }
 const effectLabel = (type: string) => type === 'ordered-dither' ? '有序抖动' : type === 'gaussian-blur' ? '高斯模糊' : type === 'rgb-channel-offset' ? 'RGB 通道偏移' : type === 'pixel-stretch' ? '像素拉伸' : type === 'mesh-gradient' ? '网格渐变' : type === 'color-map' ? '色彩映射' : type === 'halftone' ? '半调' : '噪点'
+const imageLabel = (layer: ImageLayer) => layer.image?.name ?? '原始图片'
 
 function MeshControls({ document, layer }: { document: EditorDocument; layer: EffectLayer }) {
   const [selected, setSelected] = useState(0)
@@ -20,40 +21,101 @@ function MeshControls({ document, layer }: { document: EditorDocument; layer: Ef
   </>
 }
 
-export function EffectChain({ document }: { document: EditorDocument }) {
+function ImageThumbnail({ pixels }: Pick<ImageLayer, 'pixels'>) {
+  const thumbnail = useRef<HTMLCanvasElement>(null)
+  useEffect(() => {
+    const canvas = thumbnail.current
+    const context = canvas?.getContext('2d')
+    if (!canvas || !context) return
+    context.clearRect(0, 0, canvas.width, canvas.height)
+    if (!pixels) return
+    const scale = Math.min(canvas.width / pixels.width, canvas.height / pixels.height)
+    const width = pixels.width * scale, height = pixels.height * scale
+    context.drawImage(pixels, (canvas.width - width) / 2, (canvas.height - height) / 2, width, height)
+  }, [pixels])
+  return <canvas ref={thumbnail} className="layer-thumbnail" width={48} height={48} aria-hidden="true" />
+}
+
+export function LayerStack({ document, importing, onReimport }: { document: EditorDocument; importing: boolean; onReimport: (id: string) => void }) {
   const state = useSyncExternalStore(document.subscribe, document.getSnapshot)
   const [menuOpen, setMenuOpen] = useState(false)
   const [dragged, setDragged] = useState<string | null>(null)
+  const layers = state.layers.slice().reverse()
   return <aside className="panel effects" aria-labelledby="effects-title">
-    <div className="panel-heading"><h2 id="effects-title">效果链</h2><span>{String(state.layers.length).padStart(2, '0')}</span></div>
-    <button className="add-effect" disabled={!state.image} aria-expanded={menuOpen} aria-controls="effect-menu" onClick={() => setMenuOpen(!menuOpen)}>＋ 添加效果</button>
-    {menuOpen && <div id="effect-menu" className="effect-menu">{(['noise', 'halftone', 'color-map', 'mesh-gradient', 'pixel-stretch', 'gaussian-blur', 'ordered-dither', 'rgb-channel-offset'] as const).map((type) => <button key={type} onClick={() => { document.addEffect(type); setMenuOpen(false) }}>{effectLabel(type)} <span>{type.replaceAll('-', ' ').toUpperCase()}</span></button>)}</div>}
-    {state.layers.length ? <ol className="layer-list" aria-label="效果按从上到下顺序处理">
-      {state.layers.map((layer, index) => <li key={layer.id} className={`layer-row ${state.selectedLayerId === layer.id ? 'selected' : ''} ${!layer.visible ? 'hidden-layer' : ''}`}
-        draggable onDragStart={(event) => { setDragged(layer.id); event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', layer.id) }}
-        onDragEnd={() => setDragged(null)} onDragOver={(event) => { if (dragged) { event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = 'move' } }}
-        onDrop={(event) => { if (dragged) { event.preventDefault(); event.stopPropagation(); document.moveLayer(dragged, index); setDragged(null) } }}>
-        <button className="layer-select" aria-pressed={state.selectedLayerId === layer.id} onClick={() => document.selectLayer(layer.id)}><span aria-hidden="true">⠿</span><span>{effectLabel(layer.type)} <small>{String(index + 1).padStart(2, '0')}</small></span></button>
-        <div className="layer-actions">
-          <button aria-label={`${layer.visible ? '隐藏' : '显示'}${effectLabel(layer.type)}层 ${index + 1}`} aria-pressed={layer.visible} onClick={() => document.setLayerVisible(layer.id, !layer.visible)}>{layer.visible ? '◉' : '○'}</button>
-          <button aria-label={`上移${effectLabel(layer.type)}层 ${index + 1}`} disabled={index === 0} onClick={() => document.moveLayer(layer.id, index - 1)}>↑</button>
-          <button aria-label={`下移${effectLabel(layer.type)}层 ${index + 1}`} disabled={index === state.layers.length - 1} onClick={() => document.moveLayer(layer.id, index + 1)}>↓</button>
-          <button aria-label={`删除${effectLabel(layer.type)}层 ${index + 1}`} onClick={() => document.removeLayer(layer.id)}>×</button>
-        </div>
-      </li>)}
-    </ol> : <div className="panel-empty"><span className="layer-symbol" aria-hidden="true">▱</span><h3>{state.image ? '为图片添加第一层效果' : '从一张图片开始'}</h3><p>添加效果，探索新的纹理与配色。<br />每一层都可以独立调节。</p></div>}
-    <div className="panel-foot">从上到下处理 · 拖动调整顺序</div>
+    <div className="panel-heading"><h2 id="effects-title">图层</h2><span>{String(layers.length).padStart(2, '0')}</span></div>
+    <button className="add-effect" disabled={!state.canvas} aria-expanded={menuOpen} aria-controls="effect-menu" onClick={() => setMenuOpen(!menuOpen)}>＋ 添加效果</button>
+    {menuOpen && state.canvas && <div id="effect-menu" className="effect-menu">{(['noise', 'halftone', 'color-map', 'mesh-gradient', 'pixel-stretch', 'gaussian-blur', 'ordered-dither', 'rgb-channel-offset'] as const).map((type) => <button key={type} onClick={() => { document.addEffect(type); setMenuOpen(false) }}>{effectLabel(type)} <span>{type.replaceAll('-', ' ').toUpperCase()}</span></button>)}</div>}
+    {layers.length ? <ol className="layer-list" aria-label="图层从前到后">
+      {layers.map((layer, index) => {
+        const name = layer.kind === 'image' ? imageLabel(layer) : effectLabel(layer.type)
+        const actionName = layer.kind === 'image' ? name : `${name}层 ${index + 1}`
+        const stackIndex = layers.length - 1 - index
+        return <li key={layer.id} className={`layer-row ${state.selectedLayerId === layer.id ? 'selected' : ''} ${!layer.visible ? 'hidden-layer' : ''}`}
+          draggable onDragStart={(event) => { setDragged(layer.id); event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', layer.id) }}
+          onDragEnd={() => setDragged(null)} onDragOver={(event) => { if (dragged) { event.preventDefault(); event.dataTransfer.dropEffect = document.canMoveLayer(dragged, stackIndex) ? 'move' : 'none' } }}
+          onDrop={(event) => { if (dragged) { event.preventDefault(); event.stopPropagation(); if (document.canMoveLayer(dragged, stackIndex)) document.moveLayer(dragged, stackIndex); setDragged(null) } }}>
+          <button className="layer-select" aria-pressed={state.selectedLayerId === layer.id} title={name} onClick={() => document.selectLayer(layer.id)}>
+            {layer.kind === 'image' ? <ImageThumbnail pixels={layer.pixels} /> : <span aria-hidden="true">⠿</span>}
+            <span className="layer-name">{name}{layer.kind === 'effect' && <small>{String(index + 1).padStart(2, '0')}</small>}</span>
+          </button>
+          <div className="layer-actions">
+            <button aria-label={`${layer.visible ? '隐藏' : '显示'}${actionName}`} aria-pressed={layer.visible} onClick={() => document.setLayerVisible(layer.id, !layer.visible)}>{layer.visible ? '◉' : '○'}</button>
+            <button aria-label={`上移${actionName}`} disabled={!document.canMoveLayer(layer.id, stackIndex + 1)} onClick={() => document.moveLayer(layer.id, stackIndex + 1)}>↑</button>
+            <button aria-label={`下移${actionName}`} disabled={!document.canMoveLayer(layer.id, stackIndex - 1)} onClick={() => document.moveLayer(layer.id, stackIndex - 1)}>↓</button>
+            <button aria-label={`删除${actionName}`} onClick={() => document.removeLayer(layer.id)}>×</button>
+          </div>
+          {layer.kind === 'image' && !layer.pixels && <div className="layer-recovery">
+            <span>缺失素材</span>
+            <button disabled={importing} aria-label={`重新导入${name}（图层 ${index + 1}）`} onClick={() => onReimport(layer.id)}>重新导入</button>
+          </div>}
+        </li>
+      })}
+    </ol> : <div className="panel-empty"><span className="layer-symbol" aria-hidden="true">▱</span><h3>{state.canvas ? '添加图层' : '从一张图片开始'}</h3><p>添加效果，探索新的纹理与配色。</p></div>}
+    <div className="panel-foot">从底到顶合成 · 拖动调整顺序</div>
   </aside>
 }
 
-export function EffectParameters({ document }: { document: EditorDocument }) {
+function CompositionControls({ document, layer }: { document: EditorDocument; layer: Layer }) {
+  return <div className="composition-controls">
+    <label>不透明度 <span className="parameter-value">{Math.round(layer.opacity * 100)}%</span><input aria-label="不透明度" type="range" min="0" max="1" step="0.01" value={layer.opacity} onChange={(event) => document.setLayerOpacity(layer.id, Number(event.target.value))} /></label>
+    <label>混合模式<select aria-label="混合模式" value={layer.blendMode} onChange={(event) => document.setLayerBlendMode(layer.id, event.target.value as BlendMode)}>{blendModes.map((mode) => <option key={mode} value={mode}>{blendLabels[mode]}</option>)}</select></label>
+  </div>
+}
+
+function ImageTransformControls({ document, layer }: { document: EditorDocument; layer: ImageLayer }) {
+  const [draft, setDraft] = useState<{ field: keyof ImageTransform; value: string } | null>(null)
+  const commit = (field: keyof ImageTransform, value: number) => {
+    setDraft(null)
+    if (Number.isFinite(value) && (field !== 'scale' || value > 0)) {
+      document.updateImageTransform(layer.id, { [field]: value })
+    }
+  }
+  return <div className="image-transform">
+    {([['x', 'X 位置', 'px'], ['y', 'Y 位置', 'px'], ['scale', '等比缩放', '×']] as const).map(([field, label, unit]) =>
+      <label key={field}>{label}<span className="parameter-value" aria-hidden="true">{unit}</span>
+        <input aria-label={label} type="number" step="any" value={draft?.field === field ? draft.value : layer.transform[field]}
+          onChange={(event) => setDraft({ field, value: event.target.value })}
+          onBlur={(event) => commit(field, event.currentTarget.valueAsNumber)}
+          onKeyDown={(event) => { if (event.key === 'Enter') commit(field, event.currentTarget.valueAsNumber) }} />
+      </label>
+    )}
+  </div>
+}
+
+export function LayerParameters({ document }: { document: EditorDocument }) {
   const state = useSyncExternalStore(document.subscribe, document.getSnapshot)
   const layer = state.layers.find((candidate) => candidate.id === state.selectedLayerId)
   return <aside className="panel parameters" aria-labelledby="parameters-title">
-    <div className="panel-heading"><h2 id="parameters-title">参数</h2><span>{layer ? layer.type.replaceAll('-', ' ').toUpperCase() : '↗'}</span></div>
+    <div className="panel-heading"><h2 id="parameters-title">参数</h2><span>{layer?.kind === 'image' ? 'IMAGE' : layer?.type.replaceAll('-', ' ').toUpperCase() ?? '↗'}</span></div>
     {layer ? <div className="parameter-controls" key={layer.id}>
-      <h3>{effectLabel(layer.type)}</h3>
-      {layer.type === 'ordered-dither' ? <>
+      <div className="parameter-heading">
+        <h3 className={layer.kind === 'image' ? 'image-name' : undefined}>{layer.kind === 'image' ? imageLabel(layer) : effectLabel(layer.type)}</h3>
+        <button className="reset-parameters" aria-label="重置本层参数" title="重置本层参数" onClick={() => document.resetLayerParameters(layer.id)}><span aria-hidden="true">↺</span></button>
+      </div>
+      {layer.kind === 'image' ? <>
+        {layer.image && <p>{layer.image.width} × {layer.image.height} px</p>}
+        <ImageTransformControls document={document} layer={layer} />
+      </> : layer.type === 'ordered-dither' ? <>
         <p>用规则网纹表现有限色阶。彩色色阶按每个 RGB 通道计算，图案尺寸以图像像素计。</p>
         <label>色彩模式<select aria-label="色彩模式" value={String(layer.parameters.mode)} onChange={(event) => document.updateParameters(layer.id, { mode: event.target.value })}><option value="color">彩色</option><option value="monochrome">黑白</option></select></label>
         <label>色阶数量 <span className="parameter-value">{Number(layer.parameters.levels)}</span><input aria-label="色阶数量" type="range" min="2" max="16" step="1" value={Number(layer.parameters.levels)} onChange={(event) => document.updateParameters(layer.id, { levels: Number(event.target.value) })} /></label>
@@ -88,12 +150,8 @@ export function EffectParameters({ document }: { document: EditorDocument }) {
       <label className="checkbox-control"><input type="checkbox" checked={Boolean(layer.parameters.colored)} onChange={(event) => document.updateParameters(layer.id, { colored: event.target.checked })} />彩色噪点</label>
       <label>随机种子<input type="number" min="0" max="999999" step="1" value={Number(layer.parameters.seed)} onChange={(event) => { if (event.target.value !== '' && event.target.validity.valid) document.updateParameters(layer.id, { seed: Number(event.target.value) }) }} /></label>
       </>}
-      <button onClick={() => document.resetLayerParameters(layer.id)}>重置本层参数</button>
-      <div className="composition-controls">
-        <label>不透明度 <span className="parameter-value">{Math.round(layer.opacity * 100)}%</span><input aria-label="不透明度" type="range" min="0" max="1" step="0.01" value={layer.opacity} onChange={(event) => document.setLayerOpacity(layer.id, Number(event.target.value))} /></label>
-        <label>混合模式<select aria-label="混合模式" value={layer.blendMode} onChange={(event) => document.setLayerBlendMode(layer.id, event.target.value as BlendMode)}>{blendModes.map((mode) => <option key={mode} value={mode}>{blendLabels[mode]}</option>)}</select></label>
-      </div>
-    </div> : <div className="panel-empty"><span className="parameter-symbol" aria-hidden="true">☷</span><h3>每一层，都有可能</h3><p>添加并选择一个效果层，<br />在这里调节它的参数。</p></div>}
-    <div className="panel-foot">选择效果 · 调整参数</div>
+      <CompositionControls document={document} layer={layer} />
+    </div> : <div className="panel-empty"><span className="parameter-symbol" aria-hidden="true">☷</span><h3>每一层，都有可能</h3><p>选择一个图层，在这里调节它的参数。</p></div>}
+    <div className="panel-foot">选择图层 · 调整参数</div>
   </aside>
 }
