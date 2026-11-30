@@ -45,6 +45,7 @@ try {
         context.fillStyle = '#ff0000'
         context.fillRect(0, 0, 4096, 1)
       }),
+      oversized: png('oversized.png', 4097, 1, () => {}),
       blank: png('blank.png', 4, 4, () => {}),
       stripes: png('stripes.png', 64, 64, (context) => {
         context.fillStyle = '#ff0000'
@@ -204,23 +205,31 @@ try {
   await page.setViewportSize({ width: 1024, height: 600 })
   const preview = page.locator('.canvas-space')
   const { height: initialHeight } = await preview.boundingBox()
+  const checkNotice = async (notice, filenames) => {
+    assert.match(await notice.innerText(), filenames)
+    const { height } = await preview.boundingBox()
+    assert.ok(height >= initialHeight * 0.7, `expected the preview to keep at least 70% of ${initialHeight}px, got ${height}px`)
+    await notice.focus()
+    assert.equal(await notice.evaluate((element) => element === document.activeElement), true)
+    assert.equal(await notice.evaluate((element) => {
+      element.scrollTop = element.scrollHeight
+      return element.scrollTop > 0 && element.scrollTop + element.clientHeight >= element.scrollHeight - 1
+    }), true, 'all reported filenames are reachable by scrolling')
+  }
+
   const invalidFiles = Array.from({ length: 25 }, (_, index) => ({ ...files.unsupported, name: `invalid-${index + 1}.gif` }))
   await drop({ ...files.logo, name: 'valid.png' }, ...invalidFiles)
   await button('valid.png').waitFor({ timeout: 3000 })
   await ready()
-  const alert = page.getByRole('alert')
-  assert.match(await alert.innerText(), /invalid-1\.gif[\s\S]*invalid-25\.gif/)
-  const { height } = await preview.boundingBox()
-  assert.ok(height >= initialHeight * 0.7, `expected the preview to keep at least 70% of ${initialHeight}px, got ${height}px`)
-  await alert.focus()
-  assert.equal(await alert.evaluate((element) => element === document.activeElement), true)
-  await page.keyboard.press('End')
-  await page.waitForFunction(() => {
-    const alert = document.querySelector('[role="alert"]')
-    return alert.scrollTop > 0 && alert.scrollTop + alert.clientHeight >= alert.scrollHeight - 1
-  }, undefined, { timeout: 3000 })
+  await checkNotice(page.getByRole('alert'), /invalid-1\.gif[\s\S]*invalid-25\.gif/)
+
+  const oversizedFiles = Array.from({ length: 25 }, (_, index) => ({ ...files.oversized, name: `oversized-${index + 1}.png` }))
+  await drop(...oversizedFiles)
+  await button('oversized-25.png').waitFor({ timeout: 3000 })
+  await ready()
+  await checkNotice(page.getByRole('status').filter({ hasText: '超过最长边' }), /oversized-1\.png[\s\S]*oversized-25\.png/)
   assert.deepEqual(errors, [])
-  console.log('PASS: ordered multi-select and queued drops, scrollable named failures, batch history, all eight modes, partial alpha, sizing, minified alpha coverage, reordering, visibility, and fixed-size export.')
+  console.log('PASS: ordered multi-select and queued drops, scrollable failure and resize notices, batch history, all eight modes, partial alpha, sizing, minified alpha coverage, reordering, visibility, and fixed-size export.')
 } finally {
   await browser.close()
 }

@@ -62,7 +62,8 @@ h2 { font-size: 13px; font-weight: 600; }
 .view-controls button { padding: 6px 9px; font-size: 10px; }
 .view-controls span { min-width: 30px; text-align: center; }
 .import-message { margin: 12px 20px 0; padding: 10px 12px; background: #e4edd1; font-size: 11px; line-height: 1.7; white-space: pre-line; overflow-wrap: anywhere; }
-.import-message.error { color: #8c302b; background: #f9e6de; max-height: 8em; overflow-y: auto; }
+.import-message.scrollable { max-height: 8em; overflow-y: auto; }
+.import-message.error { color: #8c302b; background: #f9e6de; }
 .image-name { overflow-wrap: anywhere; }
 button:not(:disabled) { cursor: pointer; }
 button:focus-visible { outline: 2px solid #183b77; outline-offset: 3px; }
