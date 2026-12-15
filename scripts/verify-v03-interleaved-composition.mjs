@@ -41,7 +41,7 @@ try {
   const rows = page.getByRole('list', { name: '图层从前到后' }).getByRole('listitem')
   const layerNames = () => rows.locator('.layer-name').allTextContents()
   const logoRow = rows.filter({ has: button('logo.png') })
-  const ditherRow = rows.filter({ has: page.getByRole('button', { name: /^有序抖动/ }) })
+  const ditherRow = rows.filter({ has: page.getByRole('button', { name: /^抖动/ }) })
   const exportToggle = button('导出图像 ↗')
   const settle = async () => {
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
@@ -100,11 +100,11 @@ try {
   await button('logo.png').waitFor()
   await button('poster.png').click()
   await button('＋ 添加效果').click()
-  await button('有序抖动 ORDERED DITHER').click()
-  await label('色彩模式').selectOption('monochrome')
+  await button('抖动 DITHER').click()
+  await page.getByRole('combobox', { name: '色彩模式', exact: true }).selectOption('monochrome')
   await slider('色阶数量').fill('2')
   await slider('图案尺寸').fill('1')
-  assert.deepEqual(await layerNames(), ['logo.png', '有序抖动02', 'poster.png'])
+  assert.deepEqual(await layerNames(), ['logo.png', '抖动02', 'poster.png'])
 
   const white = [255, 255, 255, 255]
   const black = [0, 0, 0, 255]
@@ -118,8 +118,8 @@ try {
   assert.deepEqual(pixel(logoAbove, 33, 24), [128, 32, 0, 255], 'the logo edge blends with the black dither cell underneath')
   await assertPreviewMatches(logoAbove)
 
-  await button('上移有序抖动层 2').click()
-  assert.deepEqual(await layerNames(), ['有序抖动01', 'logo.png', 'poster.png'])
+  await button('上移抖动层 2').click()
+  assert.deepEqual(await layerNames(), ['抖动01', 'logo.png', 'poster.png'])
   const logoBelow = await download()
   assert.deepEqual(pixel(logoBelow, 36, 24), white)
   assert.deepEqual(pixel(logoBelow, 37, 24), black)
@@ -139,13 +139,13 @@ try {
   assert.ok(pixel(webp, 37, 24).slice(0, 3).every((channel) => channel <= 25))
 
   await logoRow.dragTo(ditherRow)
-  assert.deepEqual(await layerNames(), ['logo.png', '有序抖动02', 'poster.png'])
+  assert.deepEqual(await layerNames(), ['logo.png', '抖动02', 'poster.png'])
   const afterDrag = await download()
   assert.deepEqual(afterDrag, logoAbove, 'dragging the image across the effect restores the original pixels')
   await assertPreviewMatches(afterDrag)
 
-  await button('下移有序抖动层 2').click()
-  assert.deepEqual(await layerNames(), ['logo.png', 'poster.png', '有序抖动03'])
+  await button('下移抖动层 2').click()
+  assert.deepEqual(await layerNames(), ['logo.png', 'poster.png', '抖动03'])
   const ditherAtBottom = await download()
   assert.deepEqual(pixel(ditherAtBottom, 36, 24), orange)
   assert.deepEqual(pixel(ditherAtBottom, 44, 28), [128, 128, 128, 255], 'an effect below both images leaves the poster untouched')
@@ -153,7 +153,7 @@ try {
   await assertPreviewMatches(ditherAtBottom)
 
   await ditherRow.dragTo(logoRow)
-  assert.deepEqual(await layerNames(), ['有序抖动01', 'logo.png', 'poster.png'])
+  assert.deepEqual(await layerNames(), ['抖动01', 'logo.png', 'poster.png'])
   assert.deepEqual(await download(), logoBelow, 'dragging the effect across both images produces the same composited pixels')
   assert.deepEqual(errors, [])
   console.log('PASS: interleaved insertion, drag and arrows, transparent logo and effect scope, preview and PNG parity, fixed-size PNG/JPG/WebP.')

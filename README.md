@@ -1,6 +1,6 @@
-# theShadrr 0.3.0
+# theShadrr 0.5.0
 
-浅色“未来实验室”图像合成工作台，使用 React、TypeScript、Vite、Zustand 与原生 WebGL 2。可多选或拖入 PNG、JPG 和 WebP，叠加噪点、半调、色彩映射、网格渐变、像素拉伸、高斯模糊、有序抖动和 RGB 通道偏移，然后在本地导出图片。
+浅色“未来实验室”图像合成工作台，使用 React、TypeScript、Vite、Zustand 与原生 WebGL 2。可多选或拖入 PNG、JPG 和 WebP，叠加噪点、半调、色彩映射、网格渐变、像素拉伸、高斯模糊、抖动、字符画和 RGB 通道偏移，然后在本地导出图片。
 
 - 首张成功导入的图片确定画布尺寸。追加图片按导入顺序叠放，默认居中，超出画布时等比缩小。单张图片最长边超过 4096 px 时会先在本地缩小并显示提示。整批导入占一步撤销，部分文件失败时保留其余图片并列出失败文件。
 - 图像和效果可在同一图层列表中自由排序，共用显隐、不透明度和八种混合模式。预览和导出都由底向顶合成，效果只处理它下方的画面。新效果插在选中层上方。例如，把透明 Logo 放在抖动层上方，海报会应用抖动，Logo 会保持清晰。
@@ -8,7 +8,29 @@
 - 预览缩放和平移只改变视图。导出使用固定画布尺寸，PNG 和 WebP 保留透明度，JPG 使用白底。
 - 刷新会保留图层、参数和变换，原图像素只留在当前会话。从对应图层补回本地素材，可边恢复边预览。仍有可见图层缺少图片时，需补回或隐藏该层后才能导出。升级自 0.2 的设置可通过底部的“原始图片”图层补回原图。所有图片处理均在本机进行。
 
-有序抖动支持黑白与彩色、2–16 色阶和 1–16 px 图案尺寸。彩色色阶按 RGB 通道计算。RGB 通道偏移支持 0–360° 方向和 0–128 px 距离，红蓝反向移动，绿色保持原位。尺寸和距离按图像像素计。
+## 抖动 Dither
+
+导入图片后选择「＋ 添加效果」中的「抖动」。旧版有序抖动层会恢复原有的 Bayer 4×4、色阶、尺寸和颜色模式。新建层默认使用 RGB、4 色阶和 2 px 单元。
+
+- 在图案 A 中选择 Bayer、棋盘格、平行线、交叉排线、十字、聚集点、波形或蓝噪声。尺寸控制 1–64 px 的基础单元。波形提供正弦、三角、锯齿和方波。
+- 启用图案 B 可独立调整第二套纹理。混合比例从 0% 到 100% 依次过渡到 B，两张阈值图混合后量化一次。关闭 B 或切换图案会保留相应设置。
+- 黑白与 RGB 支持 2–32 色阶，RGB 可解除联动并分别调整色阶、强度和阈值偏移。强度为 0% 时只有色阶分离，100% 为标准抖动，最高可调到 200%。
+- 色板模式按颜色距离从 10 套内置色板或 2–16 色的 Custom 中选色。编辑内置色板会替换本层的 Custom，使用撤销可找回上一份。色块可拖动排序。吸管显示当前抖动层下方的合成结果，点击取色或按 Esc 取消。上层效果、图层混合与有损编码可能改变最终颜色。
+- 拖动滑杆或数值，按 Shift 微调，点击数值直接输入，或用方向键调节。折叠偏好在各抖动层间共享。整层重置、连续拖动和整套随机各占一步撤销。
+- 画布达到 150 万像素时，横拖 Dither 参数会启用「快速预览」，临时以最长边 480 px 显示大致效果。松手或取消拖动后开始恢复完整精度。判断细小纹理时请等状态栏显示「实验室就绪」。吸管与导出始终使用完整分辨率。
+- 在扰动分区调节位置抖动、阈值噪声和连续扭曲。骰子只换种子，整套随机会改变图案、配色和扰动等设置。重做或刷新补图可复现记录的结果。
+
+RGB 通道偏移支持 0–360° 方向和 0–128 px 距离，红蓝反向移动，绿色保持原位。尺寸和距离按图像像素计。
+
+## 字符画 ASCII
+
+导入图片后，在「＋ 添加效果」中选择紧随抖动的「字符画 ASCII」。新层默认以 Classic 字符集和 Pixel 字形绘出白字黑底。也可选择 Extended、Binary、Numeric、Symbols、Minimal 或 Blocks，或者切换到抗锯齿的 Smooth。字符集下方的预览随模式和字形设置更新。 [字形许可](public/ascii-glyphs.LICENSE.txt)
+
+- Density 按字形覆盖面积映射明暗，Sequence 沿字符集原始顺序映射。两种模式可用 Gamma 和 Levels 调整层次。Random 使用 Seed 确定各格字符，Repeat 沿行延续字符序列，两种模式均可用 Threshold 和反转控制显隐。
+- 尺寸为格高，长宽比控制格宽。字符缩放、网格旋转、字符旋转和 X/Y 偏移可分别调整。默认按格取平均色，也可选中心、最暗或最亮的样本。跨格字符相交时，较亮样本的字形优先显示。
+- 前景和背景可独立选择 Solid、Original、Palette 或 Transparent。前景透明时，字形在背景上镂空。保留透明度默认开启，关闭后背景可覆盖原图的透明区域。
+- 两侧分别记住固定颜色、内置色板和 Custom。吸管显示当前 ASCII 层下方的合成结果，点击取色或按 Esc 取消。每层参数、换种和连续拖动均支持历史操作。刷新后从对应图层补回素材可复现画面。
+- 大画布或网格密集时，拖动参数可启用快速预览，松手后恢复完整精度。PNG 和 WebP 保留透明区域，JPG 将透明区域合成到白底，三者均按固定画布尺寸导出。
 
 ## 开发与验证
 
@@ -24,7 +46,7 @@ git diff --check
 
 使用 `npm run dev` 启动开发服务器。工作台需要支持 WebGL 2 的桌面浏览器，窗口至少 1024px 宽。窄屏或 WebGL 2 不可用时展示说明页。
 
-`scripts/verify-v03-release.mjs` 是 0.3 的浏览器验收入口，按顺序运行各功能脚本，覆盖版本和兼容性说明、透明 Logo 与效果排序、多图导入和拖入、编辑和撤销、缺图恢复和 0.2 迁移，以及 PNG、JPG 和 WebP 实际下载。生产构建完成后，在两个终端分别启动预览和运行验收。
+`scripts/verify-v05-release.mjs` 按顺序运行 ASCII 功能验收与 v0.4 回归，覆盖字符预览、网格、取样、配色、透明合成、图层历史与补图，实际下载并解码 PNG、JPG 和 WebP。v0.4 回归保留版本和兼容性说明、多图编辑和换序、缺图恢复、旧文档迁移、64 种抖动图案组合、色板取色、随机化与面板交互。生产构建完成后，在两个终端分别启动预览和运行验收。
 
 ```sh
 npm run preview -- --host 127.0.0.1 --port 5174
@@ -33,17 +55,21 @@ npm run preview -- --host 127.0.0.1 --port 5174
 ```sh
 npm install --no-save --package-lock=false playwright
 npx playwright install chromium
-node scripts/verify-v03-release.mjs
+node scripts/verify-v05-release.mjs
 ```
 
 默认访问 `http://127.0.0.1:5174/`。可通过 `PREVIEW_URL` 指定其他地址，通过 `BROWSER_EXECUTABLE_PATH` 使用已安装的 Chromium，也可将现有 Playwright `index.mjs` 的绝对路径或文件 URL 作为脚本首个参数。验收使用 Chromium 的 SwiftShader 运行 WebGL 2。
 
-GitHub Pages 使用 `npm run build -- --base /theShadrr/` 构建。将 `dist` 的内容挂载到 `/theShadrr/` 后，用 `PREVIEW_URL` 指向该子路径再次运行同一验收入口。
+GitHub Pages 使用 `npm run build -- --base /theShadrr/` 构建。用 `npm run preview -- --base /theShadrr/ --host 127.0.0.1 --port 5174` 启动预览，再用 `PREVIEW_URL=http://127.0.0.1:5174/theShadrr/` 运行同一验收入口。
 
-历史验收命令可在 0.2 基线提交 `30b8784` 的 README 中找到。新版行为和任务见 [0.3 规格](.scratch/the-shadrr-v0.3/spec.md)。
+单独运行 `node scripts/verify-v05-performance.mjs` 可测量 800×450 多层画布的 ASCII 拖动、松手恢复及 PNG 下载。脚本检查密集网格拖动时出现快速预览，松手结果与补图后重新渲染的预览及 PNG 一致。测量时请关闭其他浏览器验收任务。
+
+历史 Dither 压测保留在 `scripts/verify-v04-performance.mjs`。计时包含浏览器操作与画布读取，SwiftShader 的结果受 CPU 负载影响。
+
+历史验收命令可在 0.3 基线提交 `93b2ffe` 的 README 中找到。版本行为见 [0.4 规格](.scratch/the-shadrr-v0.4/spec.md) 和 [0.5 规格](.scratch/the-shadrr-v0.5/spec.md)。
 
 ## Vercel 静态发布准备
 
-`vercel.json` 已指定 Vite、构建命令 `npm run build` 和输出目录 `dist`。将项目根目录作为 Root Directory，使用 Node.js 22.x，安装命令使用 `npm ci`；无需环境变量、数据库、API、账户服务或服务器函数。构建输出是 HTML、CSS、JavaScript 和静态 SVG，图片处理与导出只发生在用户浏览器内。初版没有反馈入口、分析脚本或外部字体。
+`vercel.json` 已指定 Vite、构建命令 `npm run build` 和输出目录 `dist`。将项目根目录作为 Root Directory，使用 Node.js 22.x，安装命令使用 `npm ci`。构建输出包含 HTML、CSS、JavaScript、静态 SVG 和字形许可，图片处理与导出在用户浏览器内运行。ASCII 使用随应用打包的字形。
 
 发布前执行上述检查，再用默认根路径执行 `npm run build` 和 `npm run preview`。在 Vercel 导入仓库并使用这些设置后，复验导入、组合效果、撤销/重做、刷新后重新导入和三种格式下载。

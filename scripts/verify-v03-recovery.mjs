@@ -85,7 +85,7 @@ try {
   await edit('等比缩放', '2')
   await bottom.getByRole('button', { name: 'same.png', exact: true }).click()
   await button('＋ 添加效果').click()
-  await button('有序抖动 ORDERED DITHER').click()
+  await button('抖动 DITHER').click()
   await top.getByRole('button', { name: 'same.png', exact: true }).click()
   await button('放大预览').click()
   await page.waitForFunction(() => {
@@ -102,7 +102,7 @@ try {
   await page.reload()
   await top.getByRole('button', { name: 'same.png', exact: true, pressed: true }).waitFor()
   assert.equal(await rows.count(), 3)
-  assert.equal(await rows.nth(1).getByRole('button', { name: '隐藏有序抖动层 2', exact: true }).count(), 1)
+  assert.equal(await rows.nth(1).getByRole('button', { name: '隐藏抖动层 2', exact: true }).count(), 1)
   assert.equal(await page.getByRole('spinbutton', { name: 'X 位置', exact: true }).inputValue(), '6')
   assert.equal(await page.getByRole('spinbutton', { name: 'Y 位置', exact: true }).inputValue(), '7')
   assert.equal(await page.getByRole('spinbutton', { name: '等比缩放', exact: true }).inputValue(), '2')

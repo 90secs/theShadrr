@@ -1,0 +1,71 @@
+.ascii-panel .dither-actions {
+  grid-template-columns: 38px;
+  justify-content: end;
+}
+
+.ascii-character-set { display: grid; gap: 7px; min-width: 0; }
+
+.ascii-glyph-preview {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 5px;
+  border: 1px solid #314256;
+  border-radius: 5px;
+  background: #172438;
+}
+
+.ascii-glyph-cell {
+  display: grid;
+  width: 18px;
+  height: 24px;
+  place-items: center;
+  border-radius: 2px;
+  background: #253349;
+}
+
+.ascii-glyph-cell canvas { display: block; width: 12px; height: 20px; }
+.ascii-glyph-preview[data-style="pixel"] canvas { image-rendering: pixelated; }
+
+.ascii-choices { min-width: 0; margin: 0; padding: 0; border: 0; }
+.ascii-choices legend { padding: 0; margin-bottom: 5px; color: var(--ink); font-size: 11px; }
+
+.ascii-choice-row {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 2px;
+  padding: 3px;
+  border-radius: 6px;
+  background: #eef2e8;
+}
+
+.ascii-choice-row label { position: relative; display: grid; min-width: 0; cursor: pointer; }
+.ascii-choice-row input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+
+.ascii-choice-row span {
+  display: grid;
+  min-height: 27px;
+  place-items: center;
+  padding: 3px 1px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: var(--ink);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.ascii-choice-row label:hover span { background: #f8faf3; }
+.ascii-choice-row input:checked + span { border-color: #a8b69a; background: #fff; font-weight: 650; }
+.ascii-choice-row input:focus-visible + span { outline: 2px solid var(--dither-focus); outline-offset: -2px; }
+
+.ascii-color-swatch {
+  flex: 0 0 35px;
+  width: 35px;
+  min-height: 30px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: #fff;
+  cursor: pointer;
+}

@@ -1,8 +1,17 @@
 import { useRef, useState, useSyncExternalStore } from 'react'
 import type { EditorDocument, ImageFormat } from './editor-document'
+import type { RenderedFrameLookup } from './effect-renderer'
 import { downloadImage, encodeImageExport } from './image-export'
 
-export function ExportControls({ document, importing, canExport, noticeId }: { document: EditorDocument; importing: boolean; canExport: boolean; noticeId?: string }) {
+interface ExportControlsProps {
+  document: EditorDocument
+  findRenderedFrame: RenderedFrameLookup
+  importing: boolean
+  canExport: boolean
+  noticeId?: string
+}
+
+export function ExportControls({ document, findRenderedFrame, importing, canExport, noticeId }: ExportControlsProps) {
   const state = useSyncExternalStore(document.subscribe, document.getSnapshot)
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -19,7 +28,7 @@ export function ExportControls({ document, importing, canExport, noticeId }: { d
       const plan = document.prepareExport()
       // Allow the processing status to paint before synchronous GPU work begins.
       await new Promise<void>((resolve) => requestAnimationFrame(() => { setTimeout(resolve, 0) }))
-      const blob = await encodeImageExport(plan)
+      const blob = await encodeImageExport(plan, findRenderedFrame)
       downloadImage(blob, plan.filename)
       setMessage(`已生成 ${plan.filename}，下载已开始。`)
     } catch (cause) {

@@ -1,9 +1,17 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { blendModes, type BlendMode, type EditorDocument, type EffectLayer, type ImageLayer, type ImageTransform, type Layer, type MeshPoint } from './editor-document'
+import { AsciiPanel, type AsciiColorSide } from './AsciiPanel'
+import { DitherPanel } from './DitherPanel'
+import type { NumericDragListener } from './NumericControl'
+import { blendModes, type BlendMode, type EditorDocument, type EffectLayer, type EffectType, type ImageLayer, type ImageTransform, type Layer, type MeshPoint } from './editor-document'
 
 const blendLabels: Record<BlendMode, string> = { normal: '正常', multiply: '正片叠底', screen: '滤色', overlay: '叠加', 'soft-light': '柔光', 'hard-light': '强光', 'color-dodge': '颜色减淡', difference: '差值' }
-const effectLabel = (type: string) => type === 'ordered-dither' ? '有序抖动' : type === 'gaussian-blur' ? '高斯模糊' : type === 'rgb-channel-offset' ? 'RGB 通道偏移' : type === 'pixel-stretch' ? '像素拉伸' : type === 'mesh-gradient' ? '网格渐变' : type === 'color-map' ? '色彩映射' : type === 'halftone' ? '半调' : '噪点'
+const effectLabels: Record<EffectType, string> = {
+  noise: '噪点', halftone: '半调', 'color-map': '色彩映射', 'mesh-gradient': '网格渐变', 'pixel-stretch': '像素拉伸',
+  'gaussian-blur': '高斯模糊', 'ordered-dither': '抖动', ascii: '字符画', 'rgb-channel-offset': 'RGB 通道偏移',
+}
+const effectSubtitle = (type: string) => type === 'ordered-dither' ? 'DITHER' : type.replaceAll('-', ' ').toUpperCase()
 const imageLabel = (layer: ImageLayer) => layer.image?.name ?? '原始图片'
+export type PalettePickSlot = 'dither' | AsciiColorSide
 
 function MeshControls({ document, layer }: { document: EditorDocument; layer: EffectLayer }) {
   const [selected, setSelected] = useState(0)
@@ -44,10 +52,10 @@ export function LayerStack({ document, importing, onReimport }: { document: Edit
   return <aside className="panel effects" aria-labelledby="effects-title">
     <div className="panel-heading"><h2 id="effects-title">图层</h2><span>{String(layers.length).padStart(2, '0')}</span></div>
     <button className="add-effect" disabled={!state.canvas} aria-expanded={menuOpen} aria-controls="effect-menu" onClick={() => setMenuOpen(!menuOpen)}>＋ 添加效果</button>
-    {menuOpen && state.canvas && <div id="effect-menu" className="effect-menu">{(['noise', 'halftone', 'color-map', 'mesh-gradient', 'pixel-stretch', 'gaussian-blur', 'ordered-dither', 'rgb-channel-offset'] as const).map((type) => <button key={type} onClick={() => { document.addEffect(type); setMenuOpen(false) }}>{effectLabel(type)} <span>{type.replaceAll('-', ' ').toUpperCase()}</span></button>)}</div>}
+    {menuOpen && state.canvas && <div id="effect-menu" className="effect-menu">{(['noise', 'halftone', 'color-map', 'mesh-gradient', 'pixel-stretch', 'gaussian-blur', 'ordered-dither', 'ascii', 'rgb-channel-offset'] as const).map((type) => <button key={type} onClick={() => { document.addEffect(type); setMenuOpen(false) }}>{effectLabels[type]} <span>{effectSubtitle(type)}</span></button>)}</div>}
     {layers.length ? <ol className="layer-list" aria-label="图层从前到后">
       {layers.map((layer, index) => {
-        const name = layer.kind === 'image' ? imageLabel(layer) : effectLabel(layer.type)
+        const name = layer.kind === 'image' ? imageLabel(layer) : effectLabels[layer.type]
         const actionName = layer.kind === 'image' ? name : `${name}层 ${index + 1}`
         const stackIndex = layers.length - 1 - index
         return <li key={layer.id} className={`layer-row ${state.selectedLayerId === layer.id ? 'selected' : ''} ${!layer.visible ? 'hidden-layer' : ''}`}
@@ -102,24 +110,25 @@ function ImageTransformControls({ document, layer }: { document: EditorDocument;
   </div>
 }
 
-export function LayerParameters({ document }: { document: EditorDocument }) {
+export function LayerParameters({ document, onPalettePick, onParameterPreviewDrag }: {
+  document: EditorDocument; onPalettePick?: (layerId: string, slot: PalettePickSlot, index: number) => void; onParameterPreviewDrag?: NumericDragListener
+}) {
   const state = useSyncExternalStore(document.subscribe, document.getSnapshot)
   const layer = state.layers.find((candidate) => candidate.id === state.selectedLayerId)
   return <aside className="panel parameters" aria-labelledby="parameters-title">
-    <div className="panel-heading"><h2 id="parameters-title">参数</h2><span>{layer?.kind === 'image' ? 'IMAGE' : layer?.type.replaceAll('-', ' ').toUpperCase() ?? '↗'}</span></div>
-    {layer ? <div className="parameter-controls" key={layer.id}>
+    <div className="panel-heading"><h2 id="parameters-title">参数</h2><span>{layer?.kind === 'image' ? 'IMAGE' : layer ? effectSubtitle(layer.type) : '↗'}</span></div>
+    {layer?.kind === 'effect' && layer.type === 'ordered-dither' ? <DitherPanel key={layer.id}
+      document={document} layer={layer} sections={state.ditherSections} blendLabels={blendLabels} onPreviewDrag={onParameterPreviewDrag}
+      onPick={(index) => onPalettePick?.(layer.id, 'dither', index)} /> : layer?.kind === 'effect' && layer.type === 'ascii' ? <AsciiPanel key={layer.id}
+      document={document} layer={layer} sections={state.asciiSections} blendLabels={blendLabels} onPreviewDrag={onParameterPreviewDrag}
+      onPick={(side, index) => onPalettePick?.(layer.id, side, index)} /> : layer ? <div className="parameter-controls" key={layer.id}>
       <div className="parameter-heading">
-        <h3 className={layer.kind === 'image' ? 'image-name' : undefined}>{layer.kind === 'image' ? imageLabel(layer) : effectLabel(layer.type)}</h3>
+        <h3 className={layer.kind === 'image' ? 'image-name' : undefined}>{layer.kind === 'image' ? imageLabel(layer) : effectLabels[layer.type]}</h3>
         <button className="reset-parameters" aria-label="重置本层参数" title="重置本层参数" onClick={() => document.resetLayerParameters(layer.id)}><span aria-hidden="true">↺</span></button>
       </div>
       {layer.kind === 'image' ? <>
         {layer.image && <p>{layer.image.width} × {layer.image.height} px</p>}
         <ImageTransformControls document={document} layer={layer} />
-      </> : layer.type === 'ordered-dither' ? <>
-        <p>用规则网纹表现有限色阶。彩色色阶按每个 RGB 通道计算，图案尺寸以图像像素计。</p>
-        <label>色彩模式<select aria-label="色彩模式" value={String(layer.parameters.mode)} onChange={(event) => document.updateParameters(layer.id, { mode: event.target.value })}><option value="color">彩色</option><option value="monochrome">黑白</option></select></label>
-        <label>色阶数量 <span className="parameter-value">{Number(layer.parameters.levels)}</span><input aria-label="色阶数量" type="range" min="2" max="16" step="1" value={Number(layer.parameters.levels)} onChange={(event) => document.updateParameters(layer.id, { levels: Number(event.target.value) })} /></label>
-        <label>图案尺寸 <span className="parameter-value">{Number(layer.parameters.size)} px</span><input aria-label="图案尺寸" type="range" min="1" max="16" step="1" value={Number(layer.parameters.size)} onChange={(event) => document.updateParameters(layer.id, { size: Number(event.target.value) })} /></label>
       </> : layer.type === 'gaussian-blur' ? <>
         <p>柔化图片和前序效果。半径以原图像素计，0 表示不模糊。</p>
         <label>模糊半径 <span className="parameter-value">{Number(layer.parameters.radius)} px</span><input aria-label="模糊半径" type="range" min="0" max="64" step="0.5" value={Number(layer.parameters.radius)} onChange={(event) => document.updateParameters(layer.id, { radius: Number(event.target.value) })} /></label>

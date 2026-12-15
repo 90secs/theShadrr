@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { launchBrowser, previewUrl } from './v03-browser.mjs'
 
+const expectedVersion = process.env.SHADRR_EXPECTED_VERSION || '0.4.0'
 const browser = await launchBrowser()
 try {
   const page = await browser.newPage({ viewport: { width: 1023, height: 768 } })
@@ -17,7 +18,7 @@ try {
 
   await page.setViewportSize({ width: 1024, height: 768 })
   await workspace.waitFor()
-  assert.match(await page.getByRole('contentinfo').innerText(), /\bv0\.3\.0\b/)
+  assert.equal(await page.getByRole('contentinfo').getByText(`v${expectedVersion}`, { exact: true }).count(), 1)
   const home = page.getByRole('link', { name: 'theShadrr®', exact: true })
   assert.equal(await home.getAttribute('href'), new URL('.', page.url()).pathname)
   assert.deepEqual(errors, [])
@@ -35,7 +36,7 @@ try {
 } finally {
   await unsupportedBrowser.close()
 }
-console.log('PASS: v0.3.0 status bar, home link, 1023/1024px desktop threshold, and WebGL 2 compatibility guidance.')
+console.log(`PASS: v${expectedVersion} status bar, home link, 1023/1024px desktop threshold, and WebGL 2 compatibility guidance.`)
 
 for (const suite of [
   'verify-v03-single-image-layer.mjs',
@@ -43,6 +44,10 @@ for (const suite of [
   'verify-v03-interleaved-composition.mjs',
   'verify-v03-geometry-and-new-canvas.mjs',
   'verify-v03-recovery.mjs',
+  'verify-v04-migration.mjs',
+  'verify-v04-panel.mjs',
+  'verify-v04-colors.mjs',
+  'verify-v04-patterns.mjs',
 ]) {
   const script = fileURLToPath(new URL(suite, import.meta.url))
   const result = spawnSync(process.execPath, [script, ...process.argv.slice(2)], { stdio: 'inherit' })
