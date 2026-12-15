@@ -1,7 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
+import type { Ascii } from './ascii'
 import { hasVisibleImagePixels, type CanvasSize, type CanvasView, type EditorDocument, type EditorDocumentState, type Layer, type MeshPoint } from './editor-document'
-import { createEffectRenderer } from './effect-renderer'
+import { createEffectRenderer, type RenderedFrameLookup } from './effect-renderer'
+import type { NumericDragListener } from './NumericControl'
+
+const fastPreviewMinArea = 1_500_000
+const fastPreviewMaxEdge = 480
+const fastAsciiMinCells = 32_768
+const sliderDecisionDelay = 120
 
 function canvasRect(size: CanvasSize, view: CanvasView, width: number, height: number) {
   const fit = Math.min((width - 48) / size.width, (height - 48) / size.height, 1)
@@ -17,15 +24,35 @@ type PreviewDrag = { id: number; x: number; y: number } & (
   { mode: 'pan' } | { mode: 'image'; layerId: string } | { mode: 'mesh'; layerId: string; point: number }
 )
 
-export type PreviewStatus = 'ready' | 'processing' | 'error'
+export type PreviewStatus = 'ready' | 'processing' | 'fast' | 'error'
 
-export function CanvasPreview({ document, importing, onStatusChange }: { document: EditorDocument; importing: boolean; onStatusChange: (status: PreviewStatus) => void }) {
+interface CanvasPreviewProps {
+  document: EditorDocument
+  onFrameLookupChange: (lookup: RenderedFrameLookup | null) => void
+  onPreviewDragChange: (listener: NumericDragListener | null) => void
+  importing: boolean
+  onStatusChange: (status: PreviewStatus) => void
+  pickLayerId?: string
+  pickEffectLabel?: string
+  onPickColor: (color: string) => void
+}
+
+interface PickSource {
+  layerId: string
+  rect: ReturnType<typeof canvasRect>
+  readPixel: ReturnType<typeof createEffectRenderer>['readPixel']
+}
+
+export function CanvasPreview({ document, onFrameLookupChange, onPreviewDragChange, importing, onStatusChange, pickLayerId, pickEffectLabel = '抖动', onPickColor }: CanvasPreviewProps) {
   const [error, setError] = useState('')
   const [spacePressed, setSpacePressed] = useState(false)
   const [activeDragMode, setActiveDragMode] = useState<PreviewDrag['mode'] | null>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const spaceHeld = useRef(false)
   const drag = useRef<PreviewDrag | null>(null)
+  const pickTarget = useRef<string | undefined>(undefined)
+  const pickSource = useRef<PickSource | null>(null)
+  const requestDraw = useRef<(() => void) | null>(null)
   const endDrag = () => {
     drag.current = null
     document.endGesture()
@@ -53,6 +80,11 @@ export function CanvasPreview({ document, importing, onStatusChange }: { documen
     }
   }, [])
   useEffect(() => {
+    pickTarget.current = pickLayerId
+    pickSource.current = null
+    requestDraw.current?.()
+  }, [pickLayerId])
+  useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas) return
     let renderer: ReturnType<typeof createEffectRenderer>
@@ -60,11 +92,47 @@ export function CanvasPreview({ document, importing, onStatusChange }: { documen
       const failed = requestAnimationFrame(() => { setError(cause instanceof Error ? cause.message : '图像处理启动失败。'); onStatusChange('error') })
       return () => cancelAnimationFrame(failed)
     }
+    onFrameLookupChange(renderer.getRenderedFrame)
     let renderedState: EditorDocumentState | null = null
+    let renderedFast = false
+    let previewDrag: 'idle' | 'pending' | 'moving' = 'idle'
+    let previewDragLayerId: string | null = null
+    let sliderDecisionTimer = 0
+    let inputBaseLayers: EditorDocumentState['layers'] | null = null
+    let inputLayers: EditorDocumentState['layers'] = []
+    let inputTargetId: string | undefined
+    const renderState = () => {
+      const state = document.getSnapshot()
+      const target = pickTarget.current
+      if (target === undefined) return state
+      if (inputBaseLayers !== state.layers || inputTargetId !== target) {
+        inputBaseLayers = state.layers
+        inputTargetId = target
+        const index = state.layers.findIndex(({ id }) => id === target)
+        inputLayers = index === -1 ? state.layers : state.layers.slice(0, index)
+      }
+      return { ...state, layers: inputLayers }
+    }
+    const canUseFastPreview = (state: EditorDocumentState) => {
+      if (pickTarget.current !== undefined || !state.canvas) return false
+      if (previewDragLayerId !== null && state.selectedLayerId !== previewDragLayerId) return false
+      const layer = selectedLayer(state)
+      if (layer?.kind !== 'effect' || !layer.visible) return false
+      const { width, height } = state.canvas
+      const area = width * height
+      if (layer.type === 'ordered-dither') return area >= fastPreviewMinArea
+      if (layer.type !== 'ascii' || Math.max(width, height) <= fastPreviewMaxEdge) return false
+      const { size, aspect } = layer.parameters as Ascii
+      const cellArea = Math.max(1, size * aspect) * size
+      return area >= fastPreviewMinArea || area / cellArea >= fastAsciiMinCells
+    }
+    const isFastPreview = (state: EditorDocumentState) => previewDrag === 'moving' && canUseFastPreview(state)
     let processing = false
     const draw = () => {
       processing = false
-      const state = document.getSnapshot()
+      pickSource.current = null
+      const state = renderState()
+      const fast = isFastPreview(state)
       const { width, height } = canvas.getBoundingClientRect()
       const ratio = window.devicePixelRatio || 1
       canvas.width = Math.round(width * ratio)
@@ -74,8 +142,11 @@ export function CanvasPreview({ document, importing, onStatusChange }: { documen
       context.scale(ratio, ratio)
       const rect = canvasRect(state.canvas, state.view, width, height)
       try {
-        const rendered = renderer.render(state)
-        if (rendered) context.drawImage(rendered, rect.x, rect.y, rect.w, rect.h)
+        const rendered = renderer.render(state, fast ? fastPreviewMaxEdge : undefined)
+        if (rendered) {
+          context.drawImage(rendered, rect.x, rect.y, rect.w, rect.h)
+          if (pickTarget.current !== undefined) pickSource.current = { layerId: pickTarget.current, rect, readPixel: renderer.readPixel }
+        }
         const visibleImage = hasVisibleImagePixels(state)
         if (!visibleImage) {
           context.strokeStyle = '#a5af9e'
@@ -93,15 +164,19 @@ export function CanvasPreview({ document, importing, onStatusChange }: { documen
         })
         setError('')
         renderedState = state
-        onStatusChange('ready')
+        renderedFast = fast
+        onStatusChange(fast ? 'fast' : 'ready')
       } catch (cause) { setError(cause instanceof Error ? cause.message : '图像处理失败。'); onStatusChange('error') }
     }
     let frame = 0
     const schedule = () => {
       cancelAnimationFrame(frame)
+      if (previewDrag === 'pending' && canUseFastPreview(document.getSnapshot())) return
       frame = requestAnimationFrame(() => {
-        const state = document.getSnapshot()
-        if (!processing && hasVisibleImagePixels(state) && (state.canvas !== renderedState?.canvas || state.layers !== renderedState?.layers)) {
+        const state = renderState()
+        const fast = isFastPreview(state)
+        const needsRender = state.canvas !== renderedState?.canvas || state.layers !== renderedState?.layers || fast !== renderedFast
+        if (!fast && !processing && hasVisibleImagePixels(state) && needsRender) {
           // Paint the real pending state before blocking GPU work. A second frame
           // leaves a paint opportunity; cached pan/zoom redraws need no busy state.
           flushSync(() => onStatusChange('processing'))
@@ -110,19 +185,75 @@ export function CanvasPreview({ document, importing, onStatusChange }: { documen
         } else draw()
       })
     }
+    const finishPreviewDrag = () => {
+      clearTimeout(sliderDecisionTimer)
+      if (previewDrag === 'idle') return
+      previewDrag = 'idle'
+      previewDragLayerId = null
+      schedule()
+    }
+    onPreviewDragChange((phase) => {
+      clearTimeout(sliderDecisionTimer)
+      const state = document.getSnapshot()
+      if (phase === 'end' || !canUseFastPreview(state)) {
+        finishPreviewDrag()
+        return
+      }
+      previewDragLayerId = state.selectedLayerId
+      if (phase === 'start') {
+        // A click or held pointer without movement still renders at full size.
+        previewDrag = 'pending'
+        schedule()
+        sliderDecisionTimer = window.setTimeout(finishPreviewDrag, sliderDecisionDelay)
+      } else {
+        const enteringFastPreview = previewDrag !== 'moving'
+        previewDrag = 'moving'
+        if (enteringFastPreview) schedule()
+      }
+    })
+    window.addEventListener('blur', finishPreviewDrag)
+    requestDraw.current = schedule
     const unsubscribe = document.subscribe(schedule)
     const observer = new ResizeObserver(schedule)
     observer.observe(canvas)
     schedule()
-    return () => { cancelAnimationFrame(frame); unsubscribe(); observer.disconnect(); renderer.dispose(); document.endGesture(); onStatusChange('ready') }
-  }, [document, onStatusChange])
-  const pointerMode = importing ? undefined : activeDragMode ?? (spacePressed ? 'pan' : selectedLayer(document.getSnapshot())?.kind === 'image' ? 'image' : undefined)
-  return <><canvas ref={canvasRef} className="image-preview" data-pointer-mode={pointerMode} data-dragging={activeDragMode !== null || undefined} tabIndex={0} aria-label="图片预览，拖动选中图像，按住空格拖动平移"
+    return () => {
+      requestDraw.current = null
+      onFrameLookupChange(null)
+      onPreviewDragChange(null)
+      pickSource.current = null
+      clearTimeout(sliderDecisionTimer)
+      window.removeEventListener('blur', finishPreviewDrag)
+      cancelAnimationFrame(frame)
+      unsubscribe()
+      observer.disconnect()
+      renderer.dispose()
+      document.endGesture()
+      onStatusChange('ready')
+    }
+  }, [document, onStatusChange, onFrameLookupChange, onPreviewDragChange])
+  const restingPointerMode = pickLayerId !== undefined ? 'pick' : selectedLayer(document.getSnapshot())?.kind === 'image' ? 'image' : undefined
+  const pointerMode = importing ? undefined : activeDragMode ?? (spacePressed ? 'pan' : restingPointerMode)
+  return <><canvas ref={canvasRef} className="image-preview" data-pointer-mode={pointerMode} data-dragging={activeDragMode !== null || undefined} tabIndex={0}
+    aria-label={pickLayerId === undefined ? '图片预览，拖动选中图像，按住空格拖动平移' : `${pickEffectLabel}输入预览，点击可见像素取色，按 Esc 取消`}
     onPointerDown={(event) => {
       // Finishing an import records its own edit and must not interrupt a drag.
       if (importing || event.button !== 0 || drag.current) return
       const state = document.getSnapshot()
       if (!state.canvas) return
+      if (pickLayerId !== undefined && !spaceHeld.current) {
+        const source = pickSource.current
+        if (source?.layerId !== pickLayerId) return
+        const bounds = event.currentTarget.getBoundingClientRect()
+        const x = Math.floor((event.clientX - bounds.left - source.rect.x) / source.rect.scale)
+        const y = Math.floor((event.clientY - bounds.top - source.rect.y) / source.rect.scale)
+        const pixel = source.readPixel(x, y)
+        if (pixel?.[3]) {
+          event.preventDefault()
+          onPickColor(`#${Array.from(pixel.subarray(0, 3), (channel) => channel.toString(16).padStart(2, '0')).join('').toUpperCase()}`)
+        }
+        return
+      }
       const start = { id: event.pointerId, x: event.clientX, y: event.clientY }
       const layer = selectedLayer(state)
       if (spaceHeld.current) {

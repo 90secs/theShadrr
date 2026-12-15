@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { asciiSectionDefaults } from './ascii'
+import { ditherDefaults, ditherSectionDefaults } from './dither'
 import { createEditorDocument, editorStorageKey, isEffectLayer, isImageLayer, prepareImageImport, type EditorDocument } from './editor-document'
 
 const effectLayers = (document: EditorDocument) => document.getSnapshot().layers.filter(isEffectLayer)
@@ -198,9 +200,9 @@ it('persists undo and redo results and every supported effect alongside image me
   const storage = memoryStorage()
   const document = createEditorDocument(storage)
   document.importImage({ name: 'secret-file.png', format: 'png', width: 100, height: 50 })
-  for (const type of ['noise', 'halftone', 'color-map', 'mesh-gradient', 'pixel-stretch', 'gaussian-blur', 'ordered-dither', 'rgb-channel-offset'] as const) document.addEffect(type)
+  for (const type of ['noise', 'halftone', 'color-map', 'mesh-gradient', 'pixel-stretch', 'gaussian-blur', 'ordered-dither', 'ascii', 'rgb-channel-offset'] as const) document.addEffect(type)
   document.undo()
-  expect(createEditorDocument(storage).getSnapshot().layers).toHaveLength(8)
+  expect(createEditorDocument(storage).getSnapshot().layers).toHaveLength(9)
   document.redo()
   expect(createEditorDocument(storage).getSnapshot().layers).toEqual(document.getSnapshot().layers)
 })
@@ -337,7 +339,7 @@ it('migrates 0.2 processing order and keeps a stable bottom-layer target for its
     layers: [
       { kind: 'image', image: null, pixels: null, transform: { x: 0, y: 0, scale: 1 } },
       { id: 'legacy-original', type: 'noise', parameters: { intensity: 0.75, size: 3, colored: true, seed: 23 }, visible: false, opacity: 0.8, blendMode: 'screen' },
-      { id: 'dither', type: 'ordered-dither', parameters: { mode: 'monochrome', levels: 5, size: 4 }, visible: true, opacity: 0.6, blendMode: 'normal' },
+      { id: 'dither', type: 'ordered-dither', parameters: { mode: 'monochrome', mono: { levels: 5 }, a: { scale: 4 } }, visible: true, opacity: 0.6, blendMode: 'normal' },
     ],
   })
   const original = restored.getSnapshot().layers[0].id
@@ -819,38 +821,40 @@ describe('Editor Document', () => {
       selectedLayerId: null,
       view: { zoom: 1, pan: { x: 0, y: 0 } },
       exportSettings: { format: 'png', quality: 0.92 },
+      ditherSections: ditherSectionDefaults,
+      asciiSections: asciiSectionDefaults,
     })
   })
 })
 
-it('validates both ordered dither modes and integer bounds without changing history on invalid edits', () => {
+it('accepts legacy Dither edits with their original bounds and remembers the active tone', () => {
   const document = createEditorDocument()
   const id = document.addEffect('ordered-dither')
   document.updateParameters(id, { mode: 'monochrome', levels: 2, size: 1 })
   document.updateParameters(id, { mode: 'color', levels: 16, size: 16 })
-  expect(effectLayers(document)[0].parameters).toEqual({ mode: 'color', levels: 16, size: 16 })
+  expect(effectLayers(document)[0].parameters).toMatchObject({ mode: 'color', rgb: { levels: 16 }, mono: { levels: 2 }, a: { scale: 16 } })
   document.undo()
   const before = document.getSnapshot()
-  expect(before.layers.filter(isEffectLayer)[0].parameters).toEqual({ mode: 'monochrome', levels: 2, size: 1 })
+  expect(before.layers.filter(isEffectLayer)[0].parameters).toMatchObject({ mode: 'monochrome', mono: { levels: 2 }, a: { scale: 1 } })
   const invalid: Record<string, number | string | boolean>[] = [
     { mode: 'grayscale' }, { mode: true }, { levels: 1 }, { levels: 17 }, { levels: 4.5 },
     { levels: '4' }, { levels: NaN }, { size: 0 }, { size: 17 }, { size: 1.5 },
-    { size: '2' }, { size: Infinity }, { seed: 1 }, { mode: 'color', size: -1 },
+    { size: '2' }, { size: Infinity }, { seed: 1000000 }, { mode: 'color', size: -1 },
   ]
   for (const parameters of invalid) {
     expect(() => document.updateParameters(id, parameters)).toThrow(RangeError)
     expect(document.getSnapshot()).toBe(before)
   }
   document.redo()
-  expect(effectLayers(document)[0].parameters).toEqual({ mode: 'color', levels: 16, size: 16 })
+  expect(effectLayers(document)[0].parameters).toMatchObject({ mode: 'color', rgb: { levels: 16 }, mono: { levels: 2 }, a: { scale: 16 } })
 })
 
-it('restores ordered dither in a saved chain and resets only its parameters', () => {
+it('restores Dither in a saved chain and resets only its parameters', () => {
   const storage = memoryStorage()
   const document = createEditorDocument(storage)
   const noise = document.addEffect('noise')
   const id = document.addEffect('ordered-dither')
-  const defaults = { mode: 'color', levels: 4, size: 2 }
+  const defaults = ditherDefaults
   expect(document.getSnapshot().layers[1]).toMatchObject({ id, type: 'ordered-dither', parameters: defaults, visible: true, opacity: 1, blendMode: 'normal' })
   document.updateParameters(id, { mode: 'monochrome', levels: 8, size: 3 })
   document.setLayerVisible(id, false)

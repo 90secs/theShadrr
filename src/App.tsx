@@ -1,14 +1,38 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { version } from '../package.json'
-import { createEditorDocument, imageExportAvailability, isImageLayer, maxImageDimension, type EditorDocument } from './editor-document'
+import type { Ascii } from './ascii'
+import type { AsciiColorSide } from './AsciiPanel'
+import { createEditorDocument, imageExportAvailability, isImageLayer, maxImageDimension, type EditorDocument, type EditorDocumentState } from './editor-document'
 import { loadLocalImage } from './local-image'
 import { CanvasPreview, type PreviewStatus } from './CanvasPreview'
-import { LayerStack, LayerParameters } from './EffectPanels'
+import { LayerStack, LayerParameters, type PalettePickSlot } from './EffectPanels'
 import { ExportControls } from './ExportControls'
+import type { RenderedFrameLookup } from './effect-renderer'
+import type { NumericDragListener } from './NumericControl'
+import { paletteColors, replacePaletteColor } from './palettes'
+import type { Dither } from './dither'
 import './App.css'
 
 const localImageAccept = 'image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp'
 const importErrorMessage = (cause: unknown) => cause instanceof Error ? cause.message : '图片导入失败，请重试。'
+
+type PalettePick = { layerId: string; index: number } & (
+  { slot: 'dither'; parameters: Dither } | { slot: AsciiColorSide; parameters: Ascii }
+)
+
+function selectedEffect(state: EditorDocumentState) {
+  const selected = state.layers.find(({ id }) => id === state.selectedLayerId)
+  return selected?.kind === 'effect' ? selected : undefined
+}
+
+function isCurrentPick(state: EditorDocumentState, pick: PalettePick) {
+  const layer = selectedEffect(state)
+  return state.canvas !== null && layer?.id === pick.layerId && layer.parameters === pick.parameters
+}
+
+function pickPalette(pick: PalettePick) {
+  return pick.slot === 'dither' ? pick.parameters : pick.parameters[pick.slot]
+}
 
 function supportsWebGL2() {
   try {
@@ -26,16 +50,61 @@ function Workspace({ document }: { document: EditorDocument }) {
   const fileInput = useRef<HTMLInputElement>(null)
   const restoreInput = useRef<HTMLInputElement>(null)
   const restoreTarget = useRef<string | null>(null)
+  const renderedFrame = useRef<RenderedFrameLookup | null>(null)
+  const onFrameLookupChange = useCallback((lookup: RenderedFrameLookup | null) => { renderedFrame.current = lookup }, [])
+  const findRenderedFrame: RenderedFrameLookup = (snapshot) => renderedFrame.current?.(snapshot) ?? null
+  const previewDrag = useRef<NumericDragListener | null>(null)
+  const onPreviewDragChange = useCallback((listener: NumericDragListener | null) => { previewDrag.current = listener }, [])
+  const onParameterPreviewDrag = useCallback<NumericDragListener>((phase) => previewDrag.current?.(phase), [])
   const importQueue = useRef<Promise<void> | null>(null)
   const importSession = useRef(0)
   const [busy, setBusy] = useState(false)
   const [previewStatus, setPreviewStatus] = useState<PreviewStatus>('ready')
   const [importErrors, setImportErrors] = useState<string[]>([])
+  const [palettePick, setPalettePick] = useState<PalettePick | null>(null)
   useEffect(() => () => { importSession.current += 1 }, [])
+  useEffect(() => {
+    if (!palettePick) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        event.preventDefault()
+        setPalettePick(null)
+      }
+    }
+    const unsubscribe = document.subscribe(() => {
+      if (!isCurrentPick(document.getSnapshot(), palettePick)) setPalettePick(null)
+    })
+    window.addEventListener('keydown', onKeyDown)
+    return () => { unsubscribe(); window.removeEventListener('keydown', onKeyDown) }
+  }, [document, palettePick])
+  const activePick = palettePick && isCurrentPick(state, palettePick) ? palettePick : null
+  const startPalettePick = (layerId: string, slot: PalettePickSlot, index: number) => {
+    const snapshot = document.getSnapshot()
+    const layer = selectedEffect(snapshot)
+    if (busy || !snapshot.canvas || layer?.id !== layerId) return
+    let pick: PalettePick
+    if (slot === 'dither' && layer.type === 'ordered-dither') {
+      pick = { layerId, index, slot, parameters: layer.parameters as Dither }
+    } else if (slot !== 'dither' && layer.type === 'ascii') {
+      pick = { layerId, index, slot, parameters: layer.parameters as Ascii }
+    } else return
+    const selection = pickPalette(pick)
+    if (selection.mode === 'palette' && paletteColors(selection)[index] !== undefined) setPalettePick(pick)
+  }
+  const finishPalettePick = (color: string) => {
+    if (!activePick || !isCurrentPick(document.getSnapshot(), activePick)) return
+    setPalettePick(null)
+    const palette = pickPalette(activePick)
+    const change = replacePaletteColor(palette, activePick.index, color)
+    if (!change) return
+    const { layerId, slot } = activePick
+    document.updateParameters(layerId, slot === 'dither' ? change : { [slot]: { ...activePick.parameters[slot], ...change } })
+  }
   const enqueueImport = (load: (active: () => boolean) => Promise<string[]>) => {
     const session = importSession.current
     const active = () => session === importSession.current
     if (!importQueue.current) setImportErrors([])
+    setPalettePick(null)
     setBusy(true)
     const pending = (importQueue.current ?? Promise.resolve()).then(async () => {
       if (!active()) return
@@ -115,7 +184,7 @@ function Workspace({ document }: { document: EditorDocument }) {
           <button disabled={!state.canUndo || busy} onClick={() => document.undo()}>↶ 撤销</button>
           <button disabled={!state.canRedo || busy} onClick={() => document.redo()}>↷ 重做</button>
         </div>
-        <ExportControls key={canvas ? 'canvas' : 'empty'} document={document} importing={busy} canExport={availability.source !== null} noticeId={exportNoticeId} />
+        <ExportControls key={canvas ? 'canvas' : 'empty'} document={document} findRenderedFrame={findRenderedFrame} importing={busy} canExport={availability.source !== null} noticeId={exportNoticeId} />
       </header>
       <main className="editor" aria-label="图像效果工作台">
         <LayerStack key={canvas ? 'canvas' : 'empty'} document={document} importing={busy} onReimport={(id) => {
@@ -126,7 +195,7 @@ function Workspace({ document }: { document: EditorDocument }) {
           <div className="canvas-toolbar"><h2 id="canvas-title">画布 <span>/ PREVIEW</span></h2><div className="view-controls"><button disabled={!canvas} onClick={() => zoom(1 / 1.25)} aria-label="缩小预览">−</button><span>{Math.round(state.view.zoom * 100)}%</span><button disabled={!canvas} onClick={() => zoom(1.25)} aria-label="放大预览">＋</button><button disabled={!canvas} onClick={() => document.resetView()}>适应画布</button></div></div>
           <div className="canvas-space" aria-busy={busy || previewStatus === 'processing'}>
             <span className="coordinate top-left" aria-hidden="true">＋</span><span className="coordinate bottom-right" aria-hidden="true">＋</span>
-            {canvas ? <CanvasPreview document={document} importing={busy} onStatusChange={setPreviewStatus} /> : <div className="import-guide">
+            {canvas ? <CanvasPreview document={document} onFrameLookupChange={onFrameLookupChange} onPreviewDragChange={onPreviewDragChange} importing={busy} onStatusChange={setPreviewStatus} pickLayerId={activePick?.layerId} pickEffectLabel={activePick?.slot === 'dither' ? '抖动' : '字符画'} onPickColor={finishPalettePick} /> : <div className="import-guide">
               <div className="artwork" aria-hidden="true"><div /><div /><div /></div>
               <span className="eyebrow">YOUR NEXT EXPERIMENT</span>
               <h1>{legacyOriginal ? '编辑设置已恢复。' : '给图像一点新想法。'}</h1>
@@ -136,15 +205,16 @@ function Workspace({ document }: { document: EditorDocument }) {
               <p className="availability">也可以将图片拖入工作台</p>
             </div>}
           </div>
+          {activePick && <div className="import-message palette-pick-note"><span role="status">{activePick.slot === 'dither' ? '点击可见像素，从抖动输入取色' : `点击可见像素，从字符画输入为${activePick.slot === 'foreground' ? '前景' : '背景'}取色`}</span><button type="button" onClick={() => setPalettePick(null)}>取消 <kbd>Esc</kbd></button></div>}
           {busy && <p className="import-message" role="status">正在本地读取并处理图片…</p>}
           {importErrors.length > 0 && <p className="import-message error scrollable" role="alert" tabIndex={0}>{importErrors.join('\n')}</p>}
           {availability.missingImages && <p className="import-message" id={exportNoticeId} role="status">{availability.reason}</p>}
           {resizedImages.length > 0 && <p className="import-message scrollable" role="status" tabIndex={0}>{resizedImages.map((image) => `${image.name} 的原图 ${image.originalWidth} × ${image.originalHeight} 超过最长边 ${maxImageDimension}px，已在本地缩小为 ${image.width} × ${image.height}。`).join('\n')}{images.length === 1 && image && canvas?.width === image.width && canvas.height === image.height && '导出将基于缩小后的图片。'}</p>}
           <div className="canvas-footer"><span className="image-name">{image ? `${image.name} · ${dimensions}` : dimensions ?? '尚未导入图片'}</span>{canvas && <button disabled={busy} onClick={() => fileInput.current?.click()}>＋ 导入图片</button>}<span>原图与处理均留在本机</span></div>
         </section>
-        <LayerParameters document={document} />
+        <LayerParameters document={document} onPalettePick={startPalettePick} onParameterPreviewDrag={onParameterPreviewDrag} />
       </main>
-      <footer className="statusbar"><span role="status"><i /> {busy ? '正在本地读取并处理图片…' : previewStatus === 'processing' ? '正在本地处理效果链…' : previewStatus === 'error' ? '预览处理失败，请查看提示' : '实验室就绪'}</span><span>LOCAL IMAGE LAB <b>v{version}</b></span></footer>
+      <footer className="statusbar"><span role="status"><i /> {busy ? '正在本地读取并处理图片…' : previewStatus === 'processing' ? '正在本地处理效果链…' : previewStatus === 'fast' ? '快速预览' : previewStatus === 'error' ? '预览处理失败，请查看提示' : '实验室就绪'}</span><span>LOCAL IMAGE LAB <b>v{version}</b></span></footer>
     </div>
   )
 }

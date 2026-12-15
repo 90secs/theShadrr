@@ -1,0 +1,163 @@
+.palette-editor {
+  display: grid;
+  gap: 9px;
+  min-width: 0;
+}
+
+.palette-selector {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.palette-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.palette-editor .palette-picker,
+.palette-options [role="option"] {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 38%;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink);
+  text-align: left;
+  font-size: 11px;
+}
+
+.palette-editor .palette-picker {
+  grid-template-columns: minmax(0, 1fr) 38% 9px;
+  min-height: 32px;
+  padding: 4px 7px 4px 8px;
+  background: #fff;
+}
+
+.palette-picker-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.palette-picker-arrow {
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+}
+
+.palette-strip {
+  display: flex;
+  min-width: 0;
+  height: 10px;
+  overflow: hidden;
+  border: 1px solid #172b5124;
+  border-radius: 2px;
+}
+
+.palette-strip > span { flex: 1; }
+
+.palette-options {
+  max-height: 218px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  overflow-y: auto;
+  background: #fff;
+}
+
+.palette-options [role="option"] {
+  min-height: 26px;
+  padding: 4px 6px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.palette-options [aria-selected="true"] { font-weight: 650; }
+.palette-options [data-highlight], .palette-options [role="option"]:hover { background-color: #edf4df; }
+
+.palette-swatches {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.palette-editor .palette-swatch {
+  min-width: 0;
+  height: 24px;
+  padding: 0;
+  border: 1px solid #172b5140;
+  border-radius: 3px;
+}
+
+.palette-editor .palette-swatch[aria-pressed="true"],
+.palette-editor .palette-swatch[data-drop-target] {
+  outline: 1px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.palette-editor .palette-swatch[data-drop-target] { outline-style: dashed; }
+.palette-editor .palette-swatch[data-dragging] { opacity: 0.45; }
+.palette-editor .palette-swatch:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+
+.palette-edit-row,
+.palette-actions {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.palette-hex {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 30px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 7px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: #fff;
+  font: 10px monospace;
+  color: var(--muted);
+}
+
+.palette-hex:focus-within {
+  outline: 2px solid var(--ink);
+  outline-offset: 1px;
+}
+
+.palette-hex input {
+  width: 100%;
+  min-width: 0;
+  min-height: 27px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: 12px;
+  letter-spacing: 0.03em;
+  color: var(--ink);
+}
+
+.palette-hex input:focus-visible { outline: none; }
+
+.palette-editor .palette-eyedropper {
+  flex: 0 0 32px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+
+.palette-eyedropper svg { width: 15px; height: 15px; }
+
+.palette-actions button {
+  flex: 1;
+  min-height: 27px;
+  padding: 3px 4px;
+  border-radius: 4px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.palette-actions button > span { margin-right: 2px; }

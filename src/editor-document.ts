@@ -1,9 +1,11 @@
 import { createStore } from 'zustand/vanilla'
+import { asciiDefaults, asciiSectionDefaults, restoreAscii, restoreAsciiSections, updateAscii, type Ascii, type AsciiColor, type AsciiSection, type AsciiSections } from './ascii'
+import { ditherDefaults, ditherSectionDefaults, restoreDither, restoreDitherSections, updateDither, type Dither, type DitherSection, type DitherSections, type Pattern, type Tone } from './dither'
 
 export type ImageFormat = 'png' | 'jpg' | 'webp'
-export type EffectType = 'noise' | 'halftone' | 'color-map' | 'mesh-gradient' | 'pixel-stretch' | 'gaussian-blur' | 'ordered-dither' | 'rgb-channel-offset'
+export type EffectType = keyof typeof effectDefaults
 export type BlendMode = 'normal' | 'multiply' | 'screen' | 'overlay' | 'soft-light' | 'hard-light' | 'color-dodge' | 'difference'
-type ParameterValue = number | string | boolean | readonly { readonly [key: string]: number | string }[]
+type ParameterValue = number | string | boolean | readonly { readonly [key: string]: number | string }[] | Pattern | Tone | AsciiColor | readonly string[]
 
 export const noiseDefaults = { intensity: 0.3, size: 1, colored: false, seed: 1 } as const
 export const halftoneDefaults = { size: 8, shape: 'circle', angle: 45, contrast: 1 } as const
@@ -13,8 +15,18 @@ export const meshGradientDefaults = { points: [{ color: '#172554', x: 0.2, y: 0.
 export const rgbChannelOffsetDefaults = { direction: 0, distance: 12 } as const
 export const pixelStretchDefaults = { direction: 'horizontal', distance: 160, density: 0.35, seed: 1 } as const
 export const gaussianBlurDefaults = { radius: 8 } as const
-export const orderedDitherDefaults = { mode: 'color', levels: 4, size: 2 } as const
-const defaultsFor = (type: EffectType) => structuredClone(type === 'ordered-dither' ? orderedDitherDefaults : type === 'gaussian-blur' ? gaussianBlurDefaults : type === 'rgb-channel-offset' ? rgbChannelOffsetDefaults : type === 'pixel-stretch' ? pixelStretchDefaults : type === 'mesh-gradient' ? meshGradientDefaults : type === 'color-map' ? colorMapDefaults : type === 'halftone' ? halftoneDefaults : noiseDefaults)
+const effectDefaults = {
+  noise: noiseDefaults,
+  halftone: halftoneDefaults,
+  'color-map': colorMapDefaults,
+  'mesh-gradient': meshGradientDefaults,
+  'pixel-stretch': pixelStretchDefaults,
+  'gaussian-blur': gaussianBlurDefaults,
+  'ordered-dither': ditherDefaults,
+  ascii: asciiDefaults,
+  'rgb-channel-offset': rgbChannelOffsetDefaults,
+}
+const defaultsFor = (type: EffectType) => structuredClone(effectDefaults[type])
 export const blendModes: readonly BlendMode[] = ['normal', 'multiply', 'screen', 'overlay', 'soft-light', 'hard-light', 'color-dodge', 'difference']
 
 export interface ImageMetadata {
@@ -95,11 +107,15 @@ export interface EditorDocumentState {
   readonly selectedLayerId: string | null
   readonly view: CanvasView
   readonly exportSettings: { readonly format: ImageFormat; readonly quality: number }
+  readonly ditherSections: DitherSections
+  readonly asciiSections: AsciiSections
 }
 
 export const editorStorageKey = 'theShadrr.editor.v2'
 export const maxImageDimension = 4096
 const legacyStorageKey = 'theShadrr.editor.v1'
+const ditherSectionsStorageKey = 'theShadrr.ditherSections.v1'
+const asciiSectionsStorageKey = 'theShadrr.asciiSections.v1'
 type EditorStorage = Pick<Storage, 'getItem' | 'setItem'>
 type DocumentSettings = Pick<EditorDocumentState, 'canvas' | 'layers' | 'selectedLayerId' | 'view' | 'exportSettings'>
 type SavedLayer = EffectLayer | Omit<ImageLayer, 'pixels'>
@@ -167,16 +183,12 @@ function validatedExportSettings({ format, quality }: EditorDocumentState['expor
 }
 
 function validateEffectType(type: EffectType) {
-  if (type !== 'noise' && type !== 'halftone' && type !== 'color-map' && type !== 'mesh-gradient' && type !== 'pixel-stretch' && type !== 'gaussian-blur' && type !== 'ordered-dither' && type !== 'rgb-channel-offset') throw new Error('此效果尚未提供。')
+  if (typeof type !== 'string' || !Object.hasOwn(effectDefaults, type)) throw new Error('此效果尚未提供。')
 }
 
-function validateEffectParameters(type: EffectType, parameters: EffectLayer['parameters']) {
+function validateEffectParameters(type: Exclude<EffectType, 'ordered-dither' | 'ascii'>, parameters: EffectLayer['parameters']) {
   for (const [key, value] of Object.entries(parameters)) {
-    const valid = type === 'ordered-dither' ? (
-      key === 'mode' ? value === 'color' || value === 'monochrome'
-        : typeof value === 'number' && Number.isInteger(value) && value <= 16 && (
-          key === 'levels' ? value >= 2 : key === 'size' && value >= 1)
-    ) : type === 'gaussian-blur' ? (
+    const valid = type === 'gaussian-blur' ? (
       key === 'radius' && typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 64
     ) : type === 'rgb-channel-offset' ? (
       typeof value === 'number' && Number.isInteger(value) && value >= 0 &&
@@ -207,7 +219,7 @@ function validateEffectParameters(type: EffectType, parameters: EffectLayer['par
         key === 'intensity' ? value >= 0 && value <= 1
           : key === 'size' ? Number.isInteger(value) && value >= 1 && value <= 32
             : key === 'seed' && Number.isInteger(value) && value >= 0 && value <= 999999)
-    if (!valid) throw new RangeError(type === 'ordered-dither' ? '无效的有序抖动参数。' : type === 'gaussian-blur' ? '模糊半径必须在 0 到 64 像素之间。' : type === 'rgb-channel-offset' ? 'RGB 通道偏移的方向须为 0 到 360 的整数，距离须为 0 到 128 的整数。' : type === 'pixel-stretch' ? '无效的像素拉伸参数。' : type === 'mesh-gradient' ? '网格渐变需要 2 至 5 个有效颜色点，位置与模糊度在 0 到 1 之间。' : type === 'color-map' ? '无效的色彩映射参数。' : type === 'halftone' ? '无效的半调参数。' : '无效的噪点参数。')
+    if (!valid) throw new RangeError(type === 'gaussian-blur' ? '模糊半径必须在 0 到 64 像素之间。' : type === 'rgb-channel-offset' ? 'RGB 通道偏移的方向须为 0 到 360 的整数，距离须为 0 到 128 的整数。' : type === 'pixel-stretch' ? '无效的像素拉伸参数。' : type === 'mesh-gradient' ? '网格渐变需要 2 至 5 个有效颜色点，位置与模糊度在 0 到 1 之间。' : type === 'color-map' ? '无效的色彩映射参数。' : type === 'halftone' ? '无效的半调参数。' : '无效的噪点参数。')
   }
 }
 
@@ -227,11 +239,12 @@ function migrateLegacyDocument(raw: string): SavedDocument {
   return { version: 2, canvas: null, layers, selectedLayerId, view, exportSettings: initialExportSettings }
 }
 
-function readSavedDocument(data: SavedDocument): DocumentSettings {
+function readSavedDocument(data: SavedDocument) {
   if (data.version !== 2 || !Array.isArray(data.layers)) throw new Error('Invalid saved document')
   const { canvas, selectedLayerId } = data
   if (canvas !== null && (!validDimension(canvas.width) || !validDimension(canvas.height))) throw new Error('Invalid saved canvas')
   const ids = new Set<string>()
+  let migratedDither = false
   const layers = data.layers.map((layer): Layer => {
     const { id, visible, opacity, blendMode } = layer
     if (typeof id !== 'string' || !id || ids.has(id) || typeof visible !== 'boolean' ||
@@ -246,18 +259,39 @@ function readSavedDocument(data: SavedDocument): DocumentSettings {
     if (layer.kind !== 'effect') throw new Error('Invalid saved layer type')
     // Use the same parameter rules as interactive edits.
     validateEffectType(layer.type)
+    if (layer.type === 'ordered-dither') {
+      const parameters = restoreDither(layer.parameters)
+      migratedDither ||= parameters !== layer.parameters
+      return { ...composition, kind: 'effect', type: layer.type, parameters }
+    }
+    if (layer.type === 'ascii') {
+      return { ...composition, kind: 'effect', type: layer.type, parameters: restoreAscii(layer.parameters) }
+    }
     const expected = Object.keys(defaultsFor(layer.type))
     if (!layer.parameters || Object.keys(layer.parameters).length !== expected.length || !expected.every((key) => Object.hasOwn(layer.parameters, key))) throw new Error('Invalid saved parameters')
     validateEffectParameters(layer.type, layer.parameters)
     return { ...composition, kind: 'effect', type: layer.type, parameters: layer.parameters }
   })
   if (selectedLayerId !== null && !ids.has(selectedLayerId)) throw new Error('Invalid saved selection')
-  return {
+  const settings: DocumentSettings = {
     canvas: canvas && { width: canvas.width, height: canvas.height },
     layers, selectedLayerId,
     view: validatedView(data.view),
     exportSettings: validatedExportSettings(data.exportSettings),
   }
+  return { settings, migratedDither }
+}
+
+function saveDocument(storage: EditorStorage, { canvas, layers, selectedLayerId, view, exportSettings }: DocumentSettings) {
+  const data: SavedDocument = {
+    version: 2, canvas, selectedLayerId, view, exportSettings,
+    layers: layers.map((layer) => {
+      if (layer.kind === 'effect') return layer
+      const { id, image, transform, initialTransform, visible, opacity, blendMode } = layer
+      return { kind: 'image', id, image, transform, initialTransform, visible, opacity, blendMode }
+    }),
+  }
+  storage.setItem(editorStorageKey, JSON.stringify(data))
 }
 
 // History compares source canvases by reference and other state by value.
@@ -281,29 +315,39 @@ export function createEditorDocument(storage?: EditorStorage) {
     selectedLayerId: null,
     view: initialView,
     exportSettings: initialExportSettings,
+    ditherSections: ditherSectionDefaults,
+    asciiSections: asciiSectionDefaults,
   }))
 
   if (storage) {
     try {
       const saved = storage.getItem(editorStorageKey)
       if (saved !== null) {
-        store.setState(readSavedDocument(JSON.parse(saved) as SavedDocument))
+        const { settings, migratedDither } = readSavedDocument(JSON.parse(saved) as SavedDocument)
+        store.setState(settings)
+        if (migratedDither) saveDocument(storage, settings)
       } else {
         const legacy = storage.getItem(legacyStorageKey)
-        if (legacy !== null) store.setState(readSavedDocument(migrateLegacyDocument(legacy)))
+        if (legacy !== null) store.setState(readSavedDocument(migrateLegacyDocument(legacy)).settings)
       }
     } catch { /* Local storage may be unavailable; editing still works. */ }
-    store.subscribe(({ canvas, layers, selectedLayerId, view, exportSettings }) => {
+    try {
+      const raw = storage.getItem(ditherSectionsStorageKey)
+      if (raw !== null) store.setState({ ditherSections: restoreDitherSections(JSON.parse(raw)) })
+    } catch { /* Preferences can be restored independently from the artwork. */ }
+    try {
+      const raw = storage.getItem(asciiSectionsStorageKey)
+      if (raw !== null) store.setState({ asciiSections: restoreAsciiSections(JSON.parse(raw)) })
+    } catch { /* Preferences can be restored independently from the artwork. */ }
+    store.subscribe((state, previous) => {
       try {
-        const data: SavedDocument = {
-          version: 2, canvas, selectedLayerId, view, exportSettings,
-          layers: layers.map((layer) => {
-            if (layer.kind === 'effect') return layer
-            const { id, image, transform, initialTransform, visible, opacity, blendMode } = layer
-            return { kind: 'image', id, image, transform, initialTransform, visible, opacity, blendMode }
-          }),
+        if (state.ditherSections !== previous.ditherSections) {
+          storage.setItem(ditherSectionsStorageKey, JSON.stringify(state.ditherSections))
+        } else if (state.asciiSections !== previous.asciiSections) {
+          storage.setItem(asciiSectionsStorageKey, JSON.stringify(state.asciiSections))
+        } else {
+          saveDocument(storage, state)
         }
-        storage.setItem(editorStorageKey, JSON.stringify(data))
       } catch { /* Quota or privacy settings must not interrupt editing. */ }
     })
   }
@@ -369,6 +413,24 @@ export function createEditorDocument(storage?: EditorStorage) {
     subscribe: (listener: () => void) => store.subscribe(listener),
     beginGesture() { gesture = 'pending' },
     endGesture() { gesture = 'idle' },
+    setDitherSectionExpanded(section: DitherSection, expanded: boolean) {
+      if (!Object.hasOwn(ditherSectionDefaults, section) || typeof expanded !== 'boolean') {
+        throw new RangeError('无效的抖动面板设置。')
+      }
+      const { ditherSections } = store.getState()
+      if (ditherSections[section] !== expanded) {
+        store.setState({ ditherSections: { ...ditherSections, [section]: expanded } })
+      }
+    },
+    setAsciiSectionExpanded(section: AsciiSection, expanded: boolean) {
+      if (!Object.hasOwn(asciiSectionDefaults, section) || typeof expanded !== 'boolean') {
+        throw new RangeError('无效的字符画面板设置。')
+      }
+      const { asciiSections } = store.getState()
+      if (asciiSections[section] !== expanded) {
+        store.setState({ asciiSections: { ...asciiSections, [section]: expanded } })
+      }
+    },
     setExportSettings(exportSettings: EditorDocumentState['exportSettings']) {
       commit({ exportSettings: validatedExportSettings(exportSettings) })
     },
@@ -389,15 +451,17 @@ export function createEditorDocument(storage?: EditorStorage) {
       gesture = 'idle'
       const previous = past.pop()
       if (!previous) return
-      future.push(store.getState())
-      store.setState({ ...previous, canUndo: past.length > 0, canRedo: true })
+      const current = store.getState()
+      future.push(current)
+      store.setState({ ...previous, ditherSections: current.ditherSections, asciiSections: current.asciiSections, canUndo: past.length > 0, canRedo: true })
     },
     redo() {
       gesture = 'idle'
       const next = future.pop()
       if (!next) return
-      past.push(store.getState())
-      store.setState({ ...next, canUndo: true, canRedo: future.length > 0 })
+      const current = store.getState()
+      past.push(current)
+      store.setState({ ...next, ditherSections: current.ditherSections, asciiSections: current.asciiSections, canUndo: true, canRedo: future.length > 0 })
     },
     addEffect(type: EffectType) {
       validateEffectType(type)
@@ -429,6 +493,14 @@ export function createEditorDocument(storage?: EditorStorage) {
     setLayerVisible(id: string, visible: boolean) { replaceLayer({ ...requireLayer(id), visible }) },
     updateParameters(id: string, parameters: Readonly<Record<string, ParameterValue>>) {
       const layer = requireEffect(id)
+      if (layer.type === 'ordered-dither') {
+        replaceLayer({ ...layer, parameters: updateDither(layer.parameters as Dither, parameters) })
+        return
+      }
+      if (layer.type === 'ascii') {
+        replaceLayer({ ...layer, parameters: updateAscii(layer.parameters as Ascii, parameters) })
+        return
+      }
       validateEffectParameters(layer.type, parameters)
       replaceLayer({ ...layer, parameters: { ...layer.parameters, ...structuredClone(parameters) } })
     },

@@ -91,7 +91,7 @@ try {
     ['网格渐变 MESH GRADIENT', '网格渐变', '模糊度'],
     ['像素拉伸 PIXEL STRETCH', '像素拉伸', '距离'],
     ['高斯模糊 GAUSSIAN BLUR', '高斯模糊', '模糊半径'],
-    ['有序抖动 ORDERED DITHER', '有序抖动', '色阶数量'],
+    ['抖动 DITHER', '抖动', '色阶数量'],
     ['RGB 通道偏移 RGB CHANNEL OFFSET', 'RGB 通道偏移', '偏移距离'],
   ]
   for (const [label, name, slider] of effects) {
@@ -159,8 +159,8 @@ try {
   await page.getByText('poster.png · 96 × 64', { exact: true }).waitFor()
   assert.equal(await rows.count(), 3)
   assert.equal(await button('poster.png').getAttribute('aria-pressed'), 'false')
-  assert.equal(await rows.first().getByRole('button', { name: /^有序抖动/, pressed: true }).count(), 1)
-  assert.equal(await rows.first().getByRole('button', { name: '隐藏有序抖动层 1', exact: true }).count(), 1)
+  assert.equal(await rows.first().getByRole('button', { name: /^抖动/, pressed: true }).count(), 1)
+  assert.equal(await rows.first().getByRole('button', { name: '隐藏抖动层 1', exact: true }).count(), 1)
   assert.equal(await rows.nth(1).getByRole('button', { name: '显示噪点层 2', exact: true }).count(), 1)
   await rows.nth(1).locator('.layer-select').click()
   assert.equal(await page.getByRole('slider', { name: '强度', exact: true }).inputValue(), '0.75')

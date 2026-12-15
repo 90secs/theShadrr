@@ -1,13 +1,15 @@
 import { imageExportAvailability, type EditorDocument } from './editor-document'
-import { createEffectRenderer } from './effect-renderer'
+import { createEffectRenderer, type RenderedFrameLookup } from './effect-renderer'
 
 /** Render a captured document at input resolution, independent of preview framing. */
-export async function encodeImageExport(plan: ReturnType<EditorDocument['prepareExport']>) {
+export async function encodeImageExport(plan: ReturnType<EditorDocument['prepareExport']>, findRenderedFrame?: RenderedFrameLookup | null) {
   const { reason } = imageExportAvailability(plan.state)
   if (reason) throw new Error(reason)
-  const renderer = createEffectRenderer()
+  let renderer: ReturnType<typeof createEffectRenderer> | undefined
   try {
-    const rendered = renderer.render(plan.state)
+    // Read an already rendered full-resolution frame when it matches the
+    // export snapshot. Projected eyedropper layers miss the lookup.
+    const rendered = findRenderedFrame?.(plan.state) ?? (renderer = createEffectRenderer()).render(plan.state)
     if (!rendered) throw new Error('请重新导入原始图片后再导出。')
     const canvas = document.createElement('canvas')
     canvas.width = rendered.width
@@ -24,7 +26,7 @@ export async function encodeImageExport(plan: ReturnType<EditorDocument['prepare
       else resolve(blob)
     }, plan.mimeType, plan.quality))
     return blob
-  } finally { renderer.dispose() }
+  } finally { renderer?.dispose() }
 }
 
 export function downloadImage(blob: Blob, filename: string) {
